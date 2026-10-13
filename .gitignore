@@ -1,0 +1,136 @@
+# ============================================================
+# AgentShield - .gitignore
+# ============================================================
+
+# Internal Planning & Development Guides (Local Only)
+plan/
+plans/
+/plans/
+/reports/
+reviews/
+
+# ============================================================
+# Python & Bytecode
+# ============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Distribution & Packaging
+build/
+dist/
+downloads/
+eggs/
+.eggs/
+*.egg-info/
+*.egg
+develop-eggs/
+parts/
+sdist/
+var/
+wheels/
+
+# Virtual Environments
+.venv/
+venv/
+env/
+.env/
+ENV/
+
+# Testing, Coverage & Type Checking
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+coverage.json
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.hypothesis/
+
+# ============================================================
+# Environment Variables & Secrets
+# ============================================================
+.env
+.env.*
+.env.local
+.env.development
+.env.test
+.env.production
+!.env.example
+
+# Credentials & Certificates
+*.key
+*.pem
+*.p12
+*.pfx
+credentials.json
+service-account.json
+*-service-account*.json
+secrets/
+
+# ============================================================
+# Database & Runtime Data
+# ============================================================
+data/chroma_db/
+data/sessions/
+data/remote_agent_config.json
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs & Temporary Files
+*.log
+logs/
+*.tmp
+*.temp
+tmp/
+temp/
+
+# ============================================================
+# Node.js & Frontend (Next.js)
+# ============================================================
+node_modules/
+.pnpm-store/
+frontend/.next/
+frontend/out/
+frontend/dist/
+*.tsbuildinfo
+.turbo/
+
+# ============================================================
+# IDE & Operating System
+# ============================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# VS Code
+.vscode/
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# JetBrains
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Editors & Backups
+*.swp
+*.swo
+*~
+*.bak
+*.backup
+
+# AI Assistant local caches
+.cursor/
+.claude/
+.aider*
