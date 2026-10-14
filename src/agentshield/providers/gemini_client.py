@@ -173,7 +173,10 @@ class GeminiClient:
                     attempt += 1
                     continue
                 logger.warning("Gemini request failed: %s", self._safe_error(error))
-                raise mapped from error
+                # The SDK error may include request headers or credential data.
+                # Keep the sanitized log entry and avoid exposing its raw text in
+                # exception tracebacks emitted by downstream callers.
+                raise mapped from None
 
     async def generate_agent_response(
         self,

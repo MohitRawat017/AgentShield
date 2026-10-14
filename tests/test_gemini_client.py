@@ -1,3 +1,4 @@
+import traceback
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -5,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from agentshield.providers import gemini_client
-from agentshield.providers.errors import SafetyBlockedError
+from agentshield.providers.errors import GeminiClientError, SafetyBlockedError
 from agentshield.providers.gemini_client import GeminiClient
 from agentshield.providers.types import AgentRole, RoleConfig
 
@@ -100,3 +101,20 @@ def test_gemini_error_redaction_includes_configured_key() -> None:
 
     assert "config-secret" not in safe
     assert "[REDACTED]" in safe
+
+
+@pytest.mark.asyncio
+async def test_gemini_mapped_error_traceback_does_not_reveal_configured_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = GeminiClient(api_key="config-secret")
+
+    async def fail_request() -> None:
+        raise RuntimeError("provider echoed config-secret")
+
+    with pytest.raises(GeminiClientError) as error:
+        await client._request(fail_request)
+
+    rendered = "".join(traceback.format_exception(error.value))
+    assert "config-secret" not in rendered
+    assert "[REDACTED]" in caplog.text
