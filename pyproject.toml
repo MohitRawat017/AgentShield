@@ -25,8 +25,10 @@ dependencies = [
     "jinja2>=3.1",
     "langgraph>=0.2",
     "nh3>=0.2.18",
+    "openai>=1.52",
     "pydantic>=2.0,<3",
     "pydantic-settings>=2.0,<3",
+    "PyYAML>=6.0",
     "rich>=13.0",
     "uvicorn[standard]>=0.30",
 ]
@@ -44,7 +46,7 @@ integrations = [
     "langchain-core>=0.3",
     "mcp>=1.0",
 ]
-vertex = ["google-cloud-aiplatform>=1.70"]
+vertex = ["google-auth>=2.35"]
 
 [project.scripts]
 agentshield = "agentshield.cli:main"
