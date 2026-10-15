@@ -248,8 +248,6 @@ class VertexAILlamaClient:
                         if data == "[DONE]":
                             break
                         try:
-                            import json
-
                             event = json.loads(data)
                         except ValueError:
                             continue

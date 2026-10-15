@@ -114,10 +114,10 @@ def test_vertex_constructor_uses_application_default_credentials(
     import google.auth
 
     credentials = SimpleNamespace(valid=True, token="adc-token")
-    captured: dict[str, object] = {}
+    captured: dict[str, list[str]] = {}
 
     def fake_default(*, scopes):
-        captured["scopes"] = scopes
+        captured["scopes"] = list(scopes)
         return credentials, "credential-project"
 
     monkeypatch.setattr(google.auth, "default", fake_default)

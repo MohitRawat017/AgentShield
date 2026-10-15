@@ -1,5 +1,6 @@
 import traceback
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -79,7 +80,7 @@ async def test_gemini_safety_block_maps_to_domain_error() -> None:
 def test_gemini_client_selects_stable_api_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, object] = {}
+    captured: dict[str, Any] = {}
 
     def fake_client(**kwargs):
         captured.update(kwargs)

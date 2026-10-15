@@ -4,9 +4,10 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, TypeVar
+from typing import TypeVar, cast
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from agentshield.providers.errors import (
@@ -50,13 +51,16 @@ class OpenAIClient:
         )
 
     @staticmethod
-    def _messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
+    def _messages(messages: Sequence[Message]) -> list[ChatCompletionMessageParam]:
         return [
-            {
-                key: value
-                for key, value in message.items()
-                if key in {"role", "content", "name"}
-            }
+            cast(
+                ChatCompletionMessageParam,
+                {
+                    key: value
+                    for key, value in message.items()
+                    if key in {"role", "content", "name"}
+                },
+            )
             for message in messages
         ]
 
@@ -70,7 +74,7 @@ class OpenAIClient:
         return config_for_role(role).model_copy(update={"model_id": self.default_model})
 
     @staticmethod
-    def _raise_mapped(error: Exception) -> ProviderError:
+    def _map_error(error: Exception) -> ProviderError:
         status = error.status_code if isinstance(error, APIStatusError) else None
         if status == 429:
             return RateLimitError("Provider rate limit exceeded")
@@ -104,9 +108,9 @@ class OpenAIClient:
                 max_completion_tokens=config.max_output_tokens,
             )
         except Exception as error:
-            mapped = self._raise_mapped(error)
+            mapped = self._map_error(error)
             logger.warning("OpenAI-compatible request failed: %s", mapped)
-            raise mapped from error
+            raise mapped from None
         content = response.choices[0].message.content if response.choices else None
         if not isinstance(content, str) or not content:
             raise ProviderClientError("Provider returned no text")
@@ -134,9 +138,9 @@ class OpenAIClient:
                 max_completion_tokens=config.max_output_tokens,
             )
         except Exception as error:
-            mapped = self._raise_mapped(error)
+            mapped = self._map_error(error)
             logger.warning("Structured provider request failed: %s", mapped)
-            raise mapped from error
+            raise mapped from None
         message = response.choices[0].message if response.choices else None
         parsed = getattr(message, "parsed", None)
         if isinstance(parsed, schema_cls):
@@ -170,9 +174,9 @@ class OpenAIClient:
                 if chunk.choices and chunk.choices[0].delta.content:
                     yield chunk.choices[0].delta.content
         except Exception as error:
-            mapped = self._raise_mapped(error)
+            mapped = self._map_error(error)
             logger.warning("Provider stream failed: %s", mapped)
-            raise mapped from error
+            raise mapped from None
 
     async def aclose(self) -> None:
         await self.client.close()

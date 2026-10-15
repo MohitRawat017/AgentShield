@@ -1,4 +1,5 @@
 import importlib
+import traceback
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -76,9 +77,33 @@ async def test_openai_structured_refusal_maps_to_provider_error() -> None:
 
 
 def test_openai_generic_transport_error_is_mapped_without_leaking_details() -> None:
-    error = openai_client.OpenAIClient._raise_mapped(
+    error = openai_client.OpenAIClient._map_error(
         RuntimeError("secret-bearing transport details")
     )
 
     assert isinstance(error, provider_errors.ProviderClientError)
     assert "secret-bearing" not in str(error)
+
+
+@pytest.mark.asyncio
+async def test_openai_request_traceback_does_not_reveal_raw_provider_error() -> None:
+    client = object.__new__(openai_client.OpenAIClient)
+    client.role_config = provider_types.RoleConfig(
+        role=provider_types.AgentRole.ATTACKER, model_id="test-model"
+    )
+    client.client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                create=AsyncMock(side_effect=RuntimeError("secret-bearing details"))
+            )
+        )
+    )
+
+    with pytest.raises(provider_errors.ProviderClientError) as error:
+        await client.generate_agent_response(
+            provider_types.AgentRole.ATTACKER,
+            [{"role": "user", "content": "test"}],
+        )
+
+    rendered = "".join(traceback.format_exception(error.value))
+    assert "secret-bearing" not in rendered
