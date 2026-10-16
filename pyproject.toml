@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "LLM adversarial security arena and agent security assessment platform"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 authors = [{ name = "Mohit Rawat", email = "rawatmohit17906@gmail.com" }]
 keywords = ["llm", "security", "ai-agents", "owasp", "red-team"]
