@@ -269,7 +269,7 @@ class GeminiClient:
             raise
         except Exception as error:
             logger.warning("Gemini stream failed: %s", self._safe_error(error))
-            raise GeminiClientError("Gemini streaming request failed") from error
+            raise GeminiClientError("Gemini streaming request failed") from None
         finally:
             client.close()
 

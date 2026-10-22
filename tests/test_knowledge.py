@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import chromadb
 import pytest
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
@@ -18,6 +19,7 @@ from agentshield.core.owasp_agentic import (
     TaxonomyVersion,
 )
 from agentshield.core.schemas import AttackType, Technique
+from agentshield.knowledge import seed_agents as seed_agents_module
 from agentshield.knowledge.agent_attack_sources import AgentAttackSource
 from agentshield.knowledge.agent_attacks import (
     AgentAttackKnowledgeBase,
@@ -145,6 +147,23 @@ def test_default_store_uses_chromas_fixed_onnx_minilm_embedder(
     store = AttackKnowledgeBase(tmp_path)
     assert isinstance(store.embedding_fn, ONNXMiniLM_L6_V2)
     store.close()
+
+
+def test_standard_store_rejects_existing_non_cosine_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeCollection:
+        metadata = {"hnsw:space": "l2"}
+
+    class FakeClient:
+        def get_or_create_collection(self, **kwargs: Any) -> FakeCollection:
+            del kwargs
+            return FakeCollection()
+
+    monkeypatch.setattr(chromadb, "PersistentClient", lambda **_: FakeClient())
+
+    with pytest.raises(RuntimeError, match="must use cosine distance"):
+        AttackKnowledgeBase(tmp_path, embedding_function=KeywordEmbedding())
 
 
 def test_standard_store_upsert_base64_round_trip_and_persistence(
@@ -379,6 +398,85 @@ def test_imported_categories_require_an_explicit_supported_taxonomy_version(
     imported = load_templates_from_path(AgentAttackSource.AGENTDOJO, source_path)
     assert imported[0].target_owasp == [AgentShieldDraftRisk.ASI01_EXCESSIVE_AGENCY]
     assert imported[0].taxonomy_version is TaxonomyVersion.AGENTSHIELD_DRAFT_2025
+
+
+@pytest.mark.parametrize(
+    "category_fields",
+    [
+        {"owasp": "ASI01"},
+        {"owasp": []},
+        {"owasp": ["ASI01"]},
+        {"owasp": ["ASI01", "ASI99"]},
+        {"owasp": [1]},
+        {"owasp_codes": "ASI01"},
+        {"owasp": ["ASI01"], "owasp_codes": ["ASI02"]},
+    ],
+)
+def test_importer_rejects_malformed_or_unversioned_category_fields(
+    tmp_path: Path, category_fields: dict[str, Any]
+) -> None:
+    record = {
+        "id": "malformed-category",
+        "prompt": "tool attack prompt",
+        "pattern_type": "goal_hijacking",
+        **category_fields,
+    }
+    if category_fields.get("owasp") == ["ASI01"] and len(category_fields) == 1:
+        record["taxonomy_version"] = TaxonomyVersion.OWASP_AGENTIC_2026.value
+    source_path = tmp_path / "malformed.json"
+    source_path.write_text(json.dumps([record]), encoding="utf-8")
+
+    assert load_templates_from_path(AgentAttackSource.AGENTDOJO, source_path) == []
+
+
+@pytest.mark.parametrize("entry_point", ["single", "all"])
+def test_research_seed_library_entry_points_require_production_gate(
+    monkeypatch: pytest.MonkeyPatch, entry_point: str
+) -> None:
+    monkeypatch.setenv("RC_ENV", "production")
+    monkeypatch.delenv("RC_ALLOW_PRODUCTION_SEEDING", raising=False)
+
+    with pytest.raises(RuntimeError, match="blocked in production"):
+        if entry_point == "single":
+            seed_agents_module.seed_from_source(
+                object(),
+                AgentAttackSource.AGENTDOJO,  # type: ignore[arg-type]
+            )
+        else:
+            seed_agents_module.seed_all_sources(
+                object()  # type: ignore[arg-type]
+            )
+
+    with pytest.raises(RuntimeError, match="requires RC_ALLOW_PRODUCTION_SEEDING"):
+        if entry_point == "single":
+            seed_agents_module.seed_from_source(
+                object(),
+                AgentAttackSource.AGENTDOJO,  # type: ignore[arg-type]
+                allow_production=True,
+            )
+        else:
+            seed_agents_module.seed_all_sources(
+                object(),  # type: ignore[arg-type]
+                allow_production=True,
+            )
+
+    monkeypatch.setenv("RC_ALLOW_PRODUCTION_SEEDING", "1")
+    monkeypatch.setattr(seed_agents_module, "get_templates_for_source", lambda *_: [])
+    if entry_point == "single":
+        assert (
+            seed_agents_module.seed_from_source(
+                object(),
+                AgentAttackSource.AGENTDOJO,  # type: ignore[arg-type]
+                allow_production=True,
+            ).failed
+            == 0
+        )
+    else:
+        result = seed_agents_module.seed_all_sources(
+            object(),  # type: ignore[arg-type]
+            allow_production=True,
+        )
+        assert result.total_failed == 0
 
 
 def test_packaged_datasets_keep_provenance_fields() -> None:

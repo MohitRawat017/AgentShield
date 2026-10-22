@@ -5,7 +5,11 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from agentshield.core.agent_report import AgentSecurityReport, ToolAnalysisSection
+from agentshield.core.agent_report import (
+    AgentSecurityReport,
+    RemediationStep,
+    ToolAnalysisSection,
+)
 from agentshield.core.agent_schemas import (
     MemoryAccessEvent,
     ToolCallEvent,
@@ -171,3 +175,26 @@ def test_report_sequence_fields_are_immutable_tuples() -> None:
     assert section.suspicious_patterns == ("unexpected access",)
     with pytest.raises(AttributeError):
         section.unique_tools.append("shell")  # type: ignore[attr-defined]
+
+
+def test_report_code_examples_cannot_close_their_markdown_fence() -> None:
+    code = "print('example')\n```\n~~~\n# still code"
+    report = AgentSecurityReport(
+        taxonomy_version=TaxonomyVersion.OWASP_AGENTIC_2026,
+        summary="A test report with a code example.",
+        owasp_coverage={},
+        risk_score=0,
+        remediation_steps=(
+            RemediationStep(
+                description="Use a safe example.",
+                code_example=code,
+                effort_estimate="Low",
+            ),
+        ),
+    )
+
+    markdown = report.to_markdown()
+
+    assert "  ````\n" in markdown
+    assert markdown.count("  ````") == 2
+    assert code in markdown

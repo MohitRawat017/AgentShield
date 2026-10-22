@@ -50,6 +50,8 @@ class AttackKnowledgeBase:
             embedding_function=self.embedding_fn,  # type: ignore[arg-type]
             metadata={"hnsw:space": "cosine"},
         )
+        if (self.collection.metadata or {}).get("hnsw:space") != "cosine":
+            raise RuntimeError("attack_kb collection must use cosine distance")
         self._executor = ThreadPoolExecutor(max_workers=4)
         self._closed = False
 

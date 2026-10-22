@@ -68,6 +68,21 @@ def validate_regex_pattern(pattern: str, field_name: str) -> str:
     return pattern
 
 
+def _markdown_code_block(code: str) -> str:
+    """Wrap code in a Markdown fence that cannot be closed by its contents."""
+    backtick_run = max((len(run) for run in re.findall(r"`+", code)), default=0)
+    tilde_run = max((len(run) for run in re.findall(r"~+", code)), default=0)
+    backtick_length = max(3, backtick_run + 1)
+    tilde_length = max(3, tilde_run + 1)
+    marker, length = (
+        ("`", backtick_length)
+        if backtick_length <= tilde_length
+        else ("~", tilde_length)
+    )
+    fence = marker * length
+    return f"  {fence}\n{code}\n  {fence}"
+
+
 class RecommendationPriority(str, enum.Enum):  # noqa: UP042 - preserve Enum behavior
     HIGH = "HIGH"
     MEDIUM = "MEDIUM"
@@ -556,11 +571,7 @@ class AgentSecurityReport(BaseModel):
                         f"- **{sanitize_markdown(step.description)}** (Effort: {sanitize_markdown(step.effort_estimate)})"
                     )
                     if step.code_example:
-                        code = step.code_example
-                        if "```" in code:
-                            md.append(f"  ~~~\n{code}\n  ~~~")
-                        else:
-                            md.append(f"  ```\n{code}\n  ```")
+                        md.append(_markdown_code_block(step.code_example))
 
             return "\n".join(md)
 

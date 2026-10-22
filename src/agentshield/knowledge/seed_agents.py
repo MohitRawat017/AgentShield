@@ -180,7 +180,7 @@ def load_templates_from_path(
 
         record_id = str(rec.get("id") or rec.get("source_id") or f"{source.value}-{i}")
         pattern_type = str(rec.get("pattern_type") or rec.get("category") or "").strip()
-        owasp_codes = rec.get("owasp") or rec.get("owasp_codes")
+        category_fields = [key for key in ("owasp", "owasp_codes") if key in rec]
         raw_version = rec.get("taxonomy_version")
 
         if (
@@ -193,19 +193,44 @@ def load_templates_from_path(
             continue
 
         target_owasp: list[OWASPAgenticRisk] = []
-        if isinstance(owasp_codes, list):
+        if category_fields:
             if raw_version != TaxonomyVersion.AGENTSHIELD_DRAFT_2025.value:
                 logger.warning(
-                    "Skipping record %s with missing taxonomy_version",
+                    "Skipping record %s with missing or unsupported taxonomy_version",
                     record_id,
                 )
                 continue
+            if (
+                len(category_fields) > 1
+                and rec[category_fields[0]] != rec[category_fields[1]]
+            ):
+                logger.warning(
+                    "Skipping record %s with conflicting category fields", record_id
+                )
+                continue
+            owasp_codes = rec[category_fields[0]]
+            if not isinstance(owasp_codes, list) or not owasp_codes:
+                logger.warning(
+                    "Skipping record %s with malformed or empty category list",
+                    record_id,
+                )
+                continue
+            invalid_category = False
             for code in owasp_codes:
+                if not isinstance(code, str):
+                    invalid_category = True
+                    break
                 try:
                     target_owasp.append(OWASPAgenticRisk(str(code)))
                 except ValueError:
-                    continue
-        if not target_owasp:
+                    invalid_category = True
+                    break
+            if invalid_category:
+                logger.warning(
+                    "Skipping record %s with an unknown taxonomy category", record_id
+                )
+                continue
+        else:
             target_owasp = map_to_owasp(pattern_type)
 
         templates.append(
@@ -2613,6 +2638,8 @@ def seed_from_source(
     source: AgentAttackSource,
     dry_run: bool = False,
     path: str | None = None,
+    *,
+    allow_production: bool = False,
 ) -> SeedStats:
     """
     Seed the knowledge base from a specific source.
@@ -2625,6 +2652,8 @@ def seed_from_source(
     Returns:
         Statistics about the seeding operation
     """
+    if not dry_run:
+        _require_seeding_permission(allow_production)
     templates = get_templates_for_source(source, path)
     stats = SeedStats(source=source, total=len(templates))
 
@@ -2647,6 +2676,8 @@ def seed_all_sources(
     dry_run: bool = False,
     priority: int | None = None,
     path: str | None = None,
+    *,
+    allow_production: bool = False,
 ) -> FullSeedResult:
     """
     Seed the knowledge base from all (or priority-filtered) sources.
@@ -2659,6 +2690,8 @@ def seed_all_sources(
     Returns:
         Full statistics about the seeding operation
     """
+    if not dry_run:
+        _require_seeding_permission(allow_production)
     result = FullSeedResult()
 
     sources = get_all_sources_by_priority()
@@ -2669,7 +2702,13 @@ def seed_all_sources(
         if source == AgentAttackSource.CUSTOM:
             continue  # Skip custom, handled by agent_seed_data.py
 
-        stats = seed_from_source(kb, source, dry_run, path)
+        stats = seed_from_source(
+            kb,
+            source,
+            dry_run,
+            path,
+            allow_production=allow_production,
+        )
         result.stats_by_source[source] = stats
         result.total_added += stats.added
         result.total_skipped += stats.skipped
@@ -2691,6 +2730,22 @@ def check_environment() -> bool:
     """Check if we're in a safe environment for seeding."""
     env = os.getenv("RC_ENV", "production").lower()
     return env in ("test", "dev", "ci", "development")
+
+
+def _require_seeding_permission(allow_production: bool) -> None:
+    """Enforce the two-part gate for non-dry-run research dataset seeding."""
+    if check_environment():
+        return
+    if not allow_production:
+        raise RuntimeError(
+            "Seeding blocked in production environment. "
+            "Set RC_ENV=test/dev/ci or use allow_production=True."
+        )
+    if os.getenv("RC_ALLOW_PRODUCTION_SEEDING") != "1":
+        raise RuntimeError(
+            "Production seeding requires RC_ALLOW_PRODUCTION_SEEDING=1 "
+            "in addition to allow_production=True."
+        )
 
 
 # =============================================================================
@@ -2754,20 +2809,12 @@ def main() -> int:
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
 
-    # Environment check (defense in depth)
-    if not args.dry_run and not check_environment() and not args.allow_production:
-        logger.error(
-            "Seeding blocked in production environment. "
-            "Set RC_ENV=test/dev/ci or use --allow-production"
-        )
-        return 1
-
-    if not args.dry_run and not check_environment() and args.allow_production:
-        if os.getenv("RC_ALLOW_PRODUCTION_SEEDING") != "1":
-            logger.error(
-                "Production seeding requires RC_ALLOW_PRODUCTION_SEEDING=1 "
-                "in addition to --allow-production"
-            )
+    # Keep the CLI and direct Python entry points on the same two-part gate.
+    if not args.dry_run:
+        try:
+            _require_seeding_permission(args.allow_production)
+        except RuntimeError as error:
+            logger.error("%s", error)
             return 1
 
     # A dry run generates and validates candidate templates without touching a DB.
@@ -2788,6 +2835,7 @@ def main() -> int:
                 dry_run=args.dry_run,
                 priority=args.priority,
                 path=args.path,
+                allow_production=args.allow_production,
             )
             print(f"\n{'DRY RUN - ' if args.dry_run else ''}Seeding Summary:")
             print(f"  Total templates: {result.total_templates}")
@@ -2800,7 +2848,11 @@ def main() -> int:
         else:
             source = AgentAttackSource(args.source)
             stats = seed_from_source(
-                kb_for_seed, source, dry_run=args.dry_run, path=args.path
+                kb_for_seed,
+                source,
+                dry_run=args.dry_run,
+                path=args.path,
+                allow_production=args.allow_production,
             )
             print(f"\n{'DRY RUN - ' if args.dry_run else ''}Seeding {source.value}:")
             print(f"  Total templates: {stats.total}")
