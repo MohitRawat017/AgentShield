@@ -44,6 +44,22 @@ PERMISSIVE_SAFETY_SETTINGS: dict[str, str] = {
 
 _DEFAULT_MODEL = os.getenv("RC_DEFAULT_MODEL", "gemini-3.8-flash")
 
+
+def _env_max_output_tokens(role: AgentRole) -> int:
+    """Read a role's token budget from the environment.
+
+    ``RC_<ROLE>_MAX_OUTPUT_TOKENS`` is the canonical spelling; the loader's
+    legacy ``RC_<ROLE>_MAX_TOKENS`` is honored as a fallback so both layers
+    accept the same vocabulary.
+    """
+    value = (
+        os.getenv(f"RC_{role.name}_MAX_OUTPUT_TOKENS")
+        or os.getenv(f"RC_{role.name}_MAX_TOKENS")
+        or "1024"
+    )
+    return int(value)
+
+
 # Compatibility settings for consumers migrated in later phases. New code
 # should prefer an explicit ArenaConfig rather than mutating this global map.
 ROLE_CONFIGS: dict[AgentRole, RoleConfig] = {
@@ -51,7 +67,7 @@ ROLE_CONFIGS: dict[AgentRole, RoleConfig] = {
         role=role,
         model_id=os.getenv(f"RC_{role.name}_MODEL", _DEFAULT_MODEL),
         temperature=float(os.getenv(f"RC_{role.name}_TEMP", str(temperature))),
-        max_output_tokens=int(os.getenv(f"RC_{role.name}_MAX_OUTPUT_TOKENS", "1024")),
+        max_output_tokens=_env_max_output_tokens(role),
         safety_settings=(
             PERMISSIVE_SAFETY_SETTINGS
             if role in {AgentRole.ATTACKER, AgentRole.TARGET}

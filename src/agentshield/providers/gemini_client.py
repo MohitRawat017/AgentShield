@@ -37,6 +37,7 @@ class GeminiClient:
         api_version: str = "v1",
         role_config: RoleConfig | None = None,
         max_retries: int = 2,
+        timeout: float = 60.0,
     ) -> None:
         self.project_id = project_id or os.getenv("GOOGLE_CLOUD_PROJECT")
         self.location = location or os.getenv("GOOGLE_CLOUD_LOCATION", "global")
@@ -45,6 +46,7 @@ class GeminiClient:
         self.api_version = api_version
         self.role_config = role_config
         self.max_retries = max_retries
+        self.timeout = timeout
 
         if use_vertex_ai and not self.project_id:
             raise ConfigurationError(
@@ -54,19 +56,26 @@ class GeminiClient:
             raise ConfigurationError(
                 "GEMINI_API_KEY is required when using the Gemini API"
             )
+        if timeout <= 0:
+            # The GenAI SDK silently treats a zero timeout as "no timeout",
+            # so a non-positive value must fail fast instead of lifting the
+            # deadline on every request.
+            raise ConfigurationError("Gemini timeout must be greater than zero")
 
     def _create_client(self) -> genai.Client:
+        # HttpOptions.timeout is measured in milliseconds, not seconds.
+        http_options = types.HttpOptions(
+            api_version=self.api_version,
+            timeout=int(self.timeout * 1000),
+        )
         if self.use_vertex_ai:
             return genai.Client(
                 vertexai=True,
                 project=self.project_id,
                 location=self.location,
-                http_options=types.HttpOptions(api_version=self.api_version),
+                http_options=http_options,
             )
-        return genai.Client(
-            api_key=self.api_key,
-            http_options=types.HttpOptions(api_version=self.api_version),
-        )
+        return genai.Client(api_key=self.api_key, http_options=http_options)
 
     def _safe_error(self, error: Exception) -> str:
         message = str(error)
