@@ -59,6 +59,7 @@ def create_client(role: str | AgentRole, config: ArenaConfig) -> BaseLLMClient:
             use_vertex_ai=provider.use_vertex_ai,
             api_version=provider.api_version,
             role_config=role_config,
+            timeout=provider.timeout,
             max_retries=provider.max_retries,
         )
     if provider.kind == "vertex_llama":

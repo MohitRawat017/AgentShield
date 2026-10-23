@@ -50,11 +50,32 @@ def _parse_env_vars(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
             for role in ("attacker", "target", "judge", "defender")
         }
     )
+    # MAX_OUTPUT_TOKENS matches the provider-facing field name and is the
+    # canonical spelling; MAX_TOKENS above is kept as a deprecated alias.
+    typed_aliases.update(
+        {
+            f"RC_{role.upper()}_MAX_OUTPUT_TOKENS": (role, "max_tokens")
+            for role in ("attacker", "target", "judge", "defender")
+        }
+    )
     typed_aliases["RC_USE_VERTEX_AI"] = (
         "providers",
         "gemini_default",
         "use_vertex_ai",
     )
+    for role in ("attacker", "target", "judge", "defender"):
+        legacy = values.get(f"RC_{role.upper()}_MAX_TOKENS")
+        canonical = values.get(f"RC_{role.upper()}_MAX_OUTPUT_TOKENS")
+        if (
+            legacy is not None
+            and canonical is not None
+            and _parse_value(legacy) != _parse_value(canonical)
+        ):
+            raise ConfigurationError(
+                f"Conflicting configuration variables: RC_{role.upper()}_MAX_TOKENS "
+                f"and RC_{role.upper()}_MAX_OUTPUT_TOKENS must be set to the same "
+                "value or only one of them must be set"
+            )
     for key, value in values.items():
         if not key.startswith("RC_"):
             continue

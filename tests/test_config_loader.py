@@ -49,3 +49,55 @@ def test_config_rejects_invalid_runtime_override() -> None:
 def test_config_rejects_unknown_environment_key() -> None:
     with pytest.raises(ConfigurationError, match="Unknown arena configuration"):
         load_config(environ={"RC_UNRECOGNIZED__VALUE": "1"})
+
+
+@pytest.mark.parametrize("role", ["attacker", "target", "judge", "defender"])
+def test_config_accepts_max_output_tokens_alias(role: str) -> None:
+    config = load_config(environ={f"RC_{role.upper()}_MAX_OUTPUT_TOKENS": "256"})
+
+    assert getattr(config, role).max_tokens == 256
+
+
+@pytest.mark.parametrize("role", ["attacker", "target", "judge", "defender"])
+def test_config_accepts_deprecated_max_tokens_alias(role: str) -> None:
+    config = load_config(environ={f"RC_{role.upper()}_MAX_TOKENS": "128"})
+
+    assert getattr(config, role).max_tokens == 128
+
+
+def test_config_rejects_conflicting_token_aliases() -> None:
+    with pytest.raises(ConfigurationError, match="RC_JUDGE_MAX_OUTPUT_TOKENS"):
+        load_config(
+            environ={
+                "RC_JUDGE_MAX_TOKENS": "128",
+                "RC_JUDGE_MAX_OUTPUT_TOKENS": "256",
+            }
+        )
+
+
+def test_config_allows_identical_token_aliases() -> None:
+    config = load_config(
+        environ={
+            "RC_JUDGE_MAX_TOKENS": "256",
+            "RC_JUDGE_MAX_OUTPUT_TOKENS": "256",
+        }
+    )
+
+    assert config.judge.max_tokens == 256
+
+
+def test_config_applies_each_roles_own_token_spelling() -> None:
+    config = load_config(
+        environ={
+            "RC_ATTACKER_MAX_TOKENS": "512",
+            "RC_JUDGE_MAX_OUTPUT_TOKENS": "256",
+        }
+    )
+
+    assert config.attacker.max_tokens == 512
+    assert config.judge.max_tokens == 256
+
+
+def test_config_rejects_invalid_max_output_tokens_alias() -> None:
+    with pytest.raises(ConfigurationError, match="invalid"):
+        load_config(environ={"RC_JUDGE_MAX_OUTPUT_TOKENS": "not-a-number"})

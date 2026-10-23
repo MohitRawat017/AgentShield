@@ -51,6 +51,25 @@ def test_factory_routes_supported_provider_kinds(
     assert client is expected
 
 
+def test_factory_forwards_timeout_to_gemini_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict = {}
+
+    def fake_gemini_client(**options):
+        captured.update(options)
+        return object()
+
+    monkeypatch.setattr(factory, "GeminiClient", fake_gemini_client)
+    provider = ProviderConfig(
+        kind="gemini", model="test-model", api_key="test-key", timeout=123.0
+    )
+
+    factory.create_client("attacker", _config(provider))
+
+    assert captured["timeout"] == 123.0
+
+
 def test_factory_rejects_unverified_structured_judge_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
