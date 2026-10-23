@@ -5,11 +5,19 @@ Provides command-line interface for the AgentShield LLM security testing platfor
 
 import argparse
 import sys
-from pathlib import Path
 
 from rich.console import Console
 
 console = Console()
+
+
+def _report_unavailable(feature: str) -> None:
+    """Explain that a feature pending migration cannot run yet."""
+    console.print(
+        f"The {feature} has not been migrated yet and is unavailable.",
+        style="yellow",
+    )
+    console.print("Run 'agentshield --help' for the available commands.")
 
 
 def main() -> int:
@@ -29,10 +37,10 @@ def _run() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  agentshield dashboard          Start the Streamlit dashboard
-  agentshield api                Start the FastAPI server
   agentshield test               Run the test suite
   agentshield version            Show version information
+  agentshield dashboard          Dashboard (not yet migrated)
+  agentshield api                API server (not yet migrated)
 
 For more information, see the project README.
         """,
@@ -42,8 +50,7 @@ For more information, see the project README.
         "command",
         nargs="?",
         choices=["dashboard", "api", "test", "version"],
-        default="dashboard",
-        help="Command to run (default: dashboard)",
+        help="Command to run; shows help when omitted",
     )
 
     parser.add_argument(
@@ -68,6 +75,10 @@ For more information, see the project README.
 
     args = parser.parse_args()
 
+    if args.command is None:
+        parser.print_help()
+        return 1
+
     if args.command == "version":
         try:
             from importlib.metadata import version
@@ -79,37 +90,12 @@ For more information, see the project README.
         return 0
 
     if args.command == "dashboard":
-        import subprocess
-
-        dashboard_path = Path(__file__).parent / "ui" / "dashboard.py"
-        cmd = [
-            sys.executable,
-            "-m",
-            "streamlit",
-            "run",
-            str(dashboard_path),
-            "--server.port",
-            str(args.port),
-            "--server.address",
-            args.host,
-        ]
-        if args.verbose:
-            console.print(f"Starting dashboard: {' '.join(cmd)}")
-        return subprocess.call(cmd)  # noqa: S603 - trusted cmd from hardcoded values
+        _report_unavailable("dashboard")
+        return 1
 
     if args.command == "api":
-        import uvicorn
-
-        port = args.port if args.port != 8501 else 8000
-        if args.verbose:
-            console.print(f"Starting API server on {args.host}:{port}")
-        uvicorn.run(
-            "agentshield.api.main:app",
-            host=args.host,
-            port=port,
-            reload=args.verbose,
-        )
-        return 0
+        _report_unavailable("API server")
+        return 1
 
     if args.command == "test":
         import subprocess
