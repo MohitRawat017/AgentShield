@@ -40,7 +40,7 @@ Examples:
   agentshield test               Run the test suite
   agentshield version            Show version information
   agentshield dashboard          Dashboard (not yet migrated)
-  agentshield api                API server (not yet migrated)
+  agentshield api                Start the FastAPI server (default port 8000)
 
 For more information, see the project README.
         """,
@@ -94,8 +94,18 @@ For more information, see the project README.
         return 1
 
     if args.command == "api":
-        _report_unavailable("API server")
-        return 1
+        import uvicorn
+
+        port = args.port if args.port != 8501 else 8000
+        if args.verbose:
+            console.print(f"Starting API server on {args.host}:{port}")
+        uvicorn.run(
+            "agentshield.api.main:app",
+            host=args.host,
+            port=port,
+            reload=args.verbose,
+        )
+        return 0
 
     if args.command == "test":
         import subprocess

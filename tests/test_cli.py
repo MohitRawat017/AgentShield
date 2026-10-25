@@ -1,5 +1,7 @@
 import subprocess
 import sys
+import types
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -17,6 +19,14 @@ def _forbid_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for func in ("call", "run", "Popen"):
         monkeypatch.setattr(subprocess, func, _fail)
+
+
+def _install_fake_uvicorn(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Stub the uvicorn module so the api command stays offline in tests."""
+    fake_uvicorn = types.ModuleType("uvicorn")
+    fake_uvicorn.run = MagicMock()
+    monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
+    return fake_uvicorn.run
 
 
 def test_default_invocation_shows_help(
@@ -42,14 +52,38 @@ def test_dashboard_reports_pending_migration(
     assert "--help" in out
 
 
-def test_api_reports_pending_migration(
+def test_api_starts_uvicorn_with_defaults(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _forbid_subprocess(monkeypatch)
+    uvicorn_run = _install_fake_uvicorn(monkeypatch)
     code = _invoke(monkeypatch, "api")
     out = capsys.readouterr().out
-    assert code == 1
-    assert "API server has not been migrated" in out
-    assert "--help" in out
+    assert code == 0
+    assert out == ""
+    uvicorn_run.assert_called_once_with(
+        "agentshield.api.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=False,
+    )
+
+
+def test_api_honors_host_port_and_verbose(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _forbid_subprocess(monkeypatch)
+    uvicorn_run = _install_fake_uvicorn(monkeypatch)
+    code = _invoke(monkeypatch, "api", "--host", "127.0.0.1", "--port", "9000", "-v")
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Starting API server on 127.0.0.1:9000" in out
+    uvicorn_run.assert_called_once_with(
+        "agentshield.api.main:app",
+        host="127.0.0.1",
+        port=9000,
+        reload=True,
+    )
 
 
 def test_server_options_still_parse(
