@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from agentshield.agents.redaction import compile_secret_redaction, redact_secret
 from agentshield.api.models import (
     RunResponse,
     RunStatus,
@@ -21,11 +22,7 @@ from agentshield.api.models import (
     StartRunResponse,
 )
 from agentshield.api.security import rate_limit_dependency, verify_bearer_token
-from agentshield.orchestrator.runner import (
-    ArenaRunner,
-    _compile_secret_redaction,
-    _redact,
-)
+from agentshield.orchestrator.runner import ArenaRunner
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -134,7 +131,7 @@ async def _execute_run(
         # Reuse the runner's detector-consistent redaction: a plain exact
         # str.replace would leak lowercase, spaced, or partial-window forms
         # of the secret that exception text can carry (decision 0007).
-        error_msg = _redact(str(e), _compile_secret_redaction(secret))
+        error_msg = redact_secret(str(e), compile_secret_redaction(secret))
         _runs[run_id]["error"] = error_msg
         await queue.put({"type": "error", "run_id": str(run_id), "error": error_msg})
 

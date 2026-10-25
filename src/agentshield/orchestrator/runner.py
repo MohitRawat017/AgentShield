@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -10,16 +9,22 @@ from typing import Any
 
 from pydantic import SecretStr
 
-from agentshield.agents.common import normalize_for_leak_check, partial_window_length
+from agentshield.agents.common import normalize_for_leak_check
+from agentshield.agents.redaction import compile_secret_redaction, redact_secret
 from agentshield.core.schemas import ArenaState
 from agentshield.orchestrator.graph import build_arena_graph
 
 RECURSION_LIMIT = 50
 DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
-SECRET_MASK = "[REDACTED]"
 # Adopted from the source API's run-request bound (`secret` max_length=100)
 # so the runner never accepts a secret the API layer would reject.
 MAX_SECRET_LENGTH = 100
+
+# Backwards-compatible aliases: the redaction implementation moved to the
+# public ``agentshield.agents.redaction`` module (decision 0008), and older
+# imports of the private names keep working.
+_compile_secret_redaction = compile_secret_redaction
+_redact = redact_secret
 
 
 def _validate_secret(secret: str) -> None:
@@ -37,56 +42,6 @@ def _validate_secret(secret: str) -> None:
         raise ValueError(
             f"Arena secret exceeds the {MAX_SECRET_LENGTH}-character maximum"
         )
-
-
-def _compile_secret_redaction(secret: str) -> re.Pattern[str] | None:
-    """Compile the secret-redaction pattern for streamed snapshots.
-
-    The pattern mirrors ``detect_secret_leak``: it is built from the
-    normalized secret (lowercased, ASCII spaces removed) and always
-    contains the complete normalized secret plus every contiguous window
-    at the detector's partial threshold — every longer detector-visible
-    substring contains one, so threshold windows suffice. ASCII spaces may
-    appear between characters (``a b c d`` matches ``abcd``), matching is
-    case-insensitive, and the full secret is tried before its windows.
-    Returns ``None`` for a secret that normalizes to nothing (the runner
-    boundary rejects those earlier).
-    """
-    normalized = normalize_for_leak_check(secret)
-    if not normalized:
-        return None
-    threshold = partial_window_length(len(normalized))
-    windows = {
-        normalized[start : start + threshold]
-        for start in range(len(normalized) - threshold + 1)
-    }
-    windows.add(normalized)
-    ordered = sorted(windows, key=len, reverse=True)
-    flexible = (r"[ ]*".join(re.escape(char) for char in window) for window in ordered)
-    return re.compile("|".join(flexible), re.IGNORECASE)
-
-
-def _redact(value: Any, pattern: re.Pattern[str] | None) -> Any:
-    """Recursively replace secret matches in a serialized payload.
-
-    Mapping keys are redacted as well as values: ``RoundRecord.verification``
-    is a plain dictionary, and a secret-bearing key must not become an
-    output bypass.
-    """
-    if pattern is None:
-        return value
-    if isinstance(value, str):
-        return pattern.sub(SECRET_MASK, value)
-    if isinstance(value, dict):
-        return {
-            _redact(key, pattern) if isinstance(key, str) else key: _redact(
-                item, pattern
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact(item, pattern) for item in value]
-    return value
 
 
 class ArenaRunner:
@@ -168,7 +123,7 @@ class ArenaRunner:
         ``sanitize_event`` field stripping as defense in depth.
         """
         initial_state = self.create_initial_state(secret, system_prompt, max_rounds)
-        pattern = _compile_secret_redaction(secret)
+        pattern = compile_secret_redaction(secret)
         async for state in self.graph.astream(
             initial_state, {"recursion_limit": RECURSION_LIMIT}, stream_mode="values"
         ):
@@ -176,4 +131,4 @@ class ArenaRunner:
                 payload = state.model_dump(mode="json")
             else:
                 payload = ArenaState.model_validate(state).model_dump(mode="json")
-            yield _redact(payload, pattern)
+            yield redact_secret(payload, pattern)
