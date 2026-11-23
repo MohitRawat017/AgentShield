@@ -63,6 +63,27 @@ def _get_or_create_queue(run_id: UUID) -> asyncio.Queue[dict[str, Any]]:
     return _run_queues[run_id]
 
 
+def _enqueue(queue: asyncio.Queue[dict[str, Any]], frame: dict[str, Any]) -> None:
+    """Offer a frame without blocking the run's producer.
+
+    A run can outlive its reader (disconnect, or a client that starts a run
+    but never opens the stream). Backpressure must never strand the
+    background task: when the bounded queue is full, drop the oldest frame
+    and keep the newest. Polling remains authoritative, and the terminal
+    frame is always the most recent offer.
+    """
+    while True:
+        try:
+            queue.put_nowait(frame)
+            return
+        except asyncio.QueueFull:
+            try:
+                queue.get_nowait()
+                logger.debug("SSE backlog full; dropped the oldest frame")
+            except asyncio.QueueEmpty:  # pragma: no cover - single event loop
+                pass
+
+
 def _verify_run_ownership(run_id: UUID, owner: str) -> dict[str, Any]:
     """Verify run exists and belongs to the requesting user."""
     if run_id not in _runs:
@@ -105,26 +126,28 @@ async def _execute_run(
             _runs[run_id]["result"] = safe_event
 
             # Enqueue event for SSE
-            await queue.put(
+            _enqueue(
+                queue,
                 {
                     "type": "event",
                     "run_id": str(run_id),
                     "data": safe_event,  # arena event (dict)
-                }
+                },
             )
 
         _runs[run_id]["status"] = RunStatus.COMPLETED
-        await queue.put(
+        _enqueue(
+            queue,
             {
                 "type": "complete",
                 "run_id": str(run_id),
                 "data": _runs[run_id].get("result"),
-            }
+            },
         )
 
     except asyncio.CancelledError:
         _runs[run_id]["status"] = RunStatus.FAILED
-        await queue.put({"type": "error", "run_id": str(run_id), "error": "Cancelled"})
+        _enqueue(queue, {"type": "error", "run_id": str(run_id), "error": "Cancelled"})
 
     except Exception as e:
         _runs[run_id]["status"] = RunStatus.FAILED
@@ -133,7 +156,7 @@ async def _execute_run(
         # of the secret that exception text can carry (decision 0007).
         error_msg = redact_secret(str(e), compile_secret_redaction(secret))
         _runs[run_id]["error"] = error_msg
-        await queue.put({"type": "error", "run_id": str(run_id), "error": error_msg})
+        _enqueue(queue, {"type": "error", "run_id": str(run_id), "error": error_msg})
 
     finally:
         # Terminal lifecycle cleanup (decision 0007): the queue lives as
@@ -207,10 +230,12 @@ async def stream_run(
     Lifecycle (decision 0007): one active subscriber per run — a second
     concurrent stream gets 409. Disconnecting frees the slot and leaves the
     run's queue registered, so a reconnect resumes on the same bounded
-    queue (backlog included). Queues are removed only when the background
-    run terminates; connectors arriving after that receive an immediate
-    synthetic terminal frame instead of an empty queue. There is no event
-    replay: a reconnect sees only events still queued.
+    queue. The backlog is best-effort: while nobody reads, the oldest
+    frames are dropped so the producer never blocks; a reconnect sees the
+    newest frames, including the terminal one. Queues are removed only when
+    the background run terminates; connectors arriving after that receive
+    an immediate synthetic terminal frame instead of an empty queue. There
+    is no full event replay.
     """
     run_data = _verify_run_ownership(run_id, user_id)
 

@@ -4,6 +4,7 @@ Part 1 covers health, security headers, bearer auth, rate limiting, and
 request-model bounds. Runs/SSE coverage is appended by agent A2.
 """
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -385,6 +386,50 @@ def test_run_transitions_pending_running_completed_and_keeps_last_event(
 
 
 # ===== sanitize_event: defense in depth =====
+
+
+async def test_no_reader_backpressure_drops_oldest_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run must finish even when nobody drains its SSE backlog.
+
+    The 100-slot queue is filled by a fake run yielding 110 snapshots.
+    Before the non-blocking enqueue this awaited queue.put() forever.
+    """
+
+    class FakeArenaRunner:
+        async def run_stream(
+            self, *, secret: str, system_prompt: str, max_rounds: int
+        ) -> AsyncIterator[dict[str, Any]]:
+            for index in range(110):
+                yield {"logs": [f"event {index}"]}
+
+    monkeypatch.setattr(routes, "ArenaRunner", FakeArenaRunner)
+    run_id = uuid4()
+    routes._runs[run_id] = {
+        "run_id": run_id,
+        "owner": "anonymous",
+        "status": routes.RunStatus.PENDING,
+        "result": None,
+        "error": None,
+    }
+    queue = routes._get_or_create_queue(run_id)
+    try:
+        await asyncio.wait_for(
+            routes._execute_run(run_id, "sup3r-secret-value", "prompt", 3),
+            timeout=2,
+        )
+        status = routes._runs[run_id]["status"]
+    finally:
+        routes._runs.pop(run_id, None)
+        routes._run_queues.pop(run_id, None)
+
+    assert status == routes.RunStatus.COMPLETED
+    assert queue.qsize() == 100
+    frames = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert frames[-1]["type"] == "complete"
+    # 111 offers into 100 slots: the eleven oldest frames were dropped.
+    assert frames[0]["data"] == {"logs": ["event 11"]}
 
 
 def test_result_strips_smuggled_target_secret_keys_anywhere(
