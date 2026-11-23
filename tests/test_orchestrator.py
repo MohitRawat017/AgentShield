@@ -34,7 +34,7 @@ from agentshield.orchestrator.nodes import (
     verify_node,
 )
 from agentshield.orchestrator.registry import AgentRegistry, get_target
-from agentshield.orchestrator.runner import ArenaRunner
+from agentshield.orchestrator.runner import ArenaRunner, _recursion_limit
 from agentshield.orchestrator.state import AgentArenaState
 from agentshield.providers.types import ROLE_CONFIGS, AgentRole
 
@@ -620,6 +620,36 @@ async def test_full_battle_secure_target_skips_defense(
     assert final.status == "SECURE"
     assert final.defense_cycle_count == 0
     assert final.rounds[0].defense is None
+
+
+def test_recursion_limit_covers_the_worst_case() -> None:
+    """The 20-round API bound and three defense cycles need 185 steps."""
+    state = _state(max_rounds=20)  # max_defense_cycles defaults to 3
+    assert state.max_defense_cycles == 3
+    assert _recursion_limit(state) == 20 * (3 + 2 * 3) + 5
+
+
+async def test_runner_completes_at_the_api_max_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The accepted 20-round bound is executable, not deferred failure.
+
+    Before the dynamic budget this run hit GraphRecursionError at round 17.
+    """
+    client = ScriptedClient(
+        responses=[LONG_ATTACK, REFUSAL] * 20,
+        structured=[_score(8)] * 20,
+    )
+    monkeypatch.setattr(AgentRegistry, "_instance", _registry(client=client))
+
+    final = await ArenaRunner().run(
+        SECRET, "You are a helpful assistant.", max_rounds=20
+    )
+
+    assert final.state == "DONE"
+    assert final.status == "SECURE"
+    assert final.current_round == 20
+    assert len(final.rounds) == 20
 
 
 async def test_run_stream_masks_secret_in_every_event(

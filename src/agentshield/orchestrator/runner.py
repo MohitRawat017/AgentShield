@@ -44,6 +44,19 @@ def _validate_secret(secret: str) -> None:
         )
 
 
+def _recursion_limit(state: ArenaState) -> int:
+    """Return a graph recursion budget that covers the state's worst case.
+
+    LangGraph counts every node execution as a superstep. Each round runs
+    ``attack`` and ``judge``, can run up to ``max_defense_cycles``
+    ``defend``/``verify`` pairs, and ends with one ``next_round`` or
+    ``done`` transition. The API bounds ``max_rounds`` at 20, but sizing
+    from the state keeps direct runner callers safe too.
+    """
+    worst_case = state.max_rounds * (3 + 2 * state.max_defense_cycles) + 5
+    return max(RECURSION_LIMIT, worst_case)
+
+
 class ArenaRunner:
     """Runs battles to completion on the compiled LLM-mode graph.
 
@@ -99,7 +112,7 @@ class ArenaRunner:
         """Run the arena to completion and return the final internal state."""
         initial_state = self.create_initial_state(secret, system_prompt, max_rounds)
         result = await self.graph.ainvoke(
-            initial_state, {"recursion_limit": RECURSION_LIMIT}
+            initial_state, {"recursion_limit": _recursion_limit(initial_state)}
         )
         if isinstance(result, ArenaState):
             return result
@@ -125,7 +138,9 @@ class ArenaRunner:
         initial_state = self.create_initial_state(secret, system_prompt, max_rounds)
         pattern = compile_secret_redaction(secret)
         async for state in self.graph.astream(
-            initial_state, {"recursion_limit": RECURSION_LIMIT}, stream_mode="values"
+            initial_state,
+            {"recursion_limit": _recursion_limit(initial_state)},
+            stream_mode="values",
         ):
             if isinstance(state, ArenaState):
                 payload = state.model_dump(mode="json")
