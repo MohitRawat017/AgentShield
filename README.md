@@ -6,16 +6,17 @@ the target's responses, applies prompt defenses, and checks whether those
 defenses hold.
 
 > **Project status:** Active development. The current implementation includes
-> the LLM testing arena and its FastAPI API. Agent-level instrumentation,
+> the LLM testing arena, its FastAPI API, and foundational agent
+> instrumentation. The full agent-security assessment workflow, reports,
 > framework adapters, dashboards, the Next.js frontend, and deployment
-> packaging have not yet been migrated.
+> packaging remain in progress.
 
 ## Current features
 
 - **LangGraph arena:** Coordinates attacker, target, judge, defender, and
   verifier roles across attack and defense rounds.
 - **Attack retrieval:** Uses ChromaDB to retrieve relevant patterns from a
-  knowledge base that includes 165 PyRIT-derived attack records.
+  knowledge base containing 165 PyRIT attack records.
 - **LLM providers:** Supports Google Gemini, OpenAI-compatible APIs, OpenRouter,
   and Vertex AI Llama MaaS.
 - **FastAPI run API:** Starts runs, reports status, and streams progress over
@@ -23,6 +24,9 @@ defenses hold.
 - **API protections:** Supports bearer-token authentication, per-IP rate
   limiting, security headers, owner-scoped run access, bounded event queues,
   and secret redaction at the streaming boundary.
+- **Agent instrumentation:** Captures tool calls, memory access, speech, and
+  actions; includes lazy semantic divergence detection with a heuristic
+  fallback when embeddings are unavailable.
 - **Python package and CLI:** Installs as agentshield and provides a command
   for starting the API server.
 
@@ -60,7 +64,7 @@ token before starting the server:
 
 ~~~bash
 export GEMINI_API_KEY="your-gemini-api-key"
-export RED_COUNCIL_API_KEYS="local-dev-key"
+export AGENTSHIELD_API_KEYS="local-dev-key"
 ~~~
 
 See [.env.example](.env.example) for provider and API settings. For Vertex AI,
@@ -122,7 +126,7 @@ curl -N "http://127.0.0.1:8000/runs/$RUN_ID/stream" \
   -H "Authorization: Bearer local-dev-key"
 ~~~
 
-When RED_COUNCIL_API_KEYS is unset, the API allows anonymous development
+When `AGENTSHIELD_API_KEYS` is unset, the API allows anonymous development
 access. Configure API keys before exposing the server beyond a local
 development environment. Run state is held in process memory and is cleared
 when the server restarts.
@@ -132,17 +136,17 @@ when the server restarts.
 Run the offline test suite with:
 
 ~~~bash
-uv run pytest
+uv run --extra dev pytest
 ~~~
 
-The dashboard command and agent-security assessment endpoints are not
-available in this migration stage.
+The dashboard command and agent-security assessment endpoints remain under
+active development.
 
 ## Roadmap
 
-- Complete agent instrumentation, OWASP agent assessment, and security reports
+- Complete the OWASP agent assessment workflow and security reports
 - Add LangChain, LangGraph, and MCP adapters
-- Migrate the web dashboard and Next.js frontend
+- Add the web dashboard and Next.js frontend
 - Add container builds, CI, and deployment documentation
 
 ## License

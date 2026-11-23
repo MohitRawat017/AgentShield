@@ -4,14 +4,13 @@ AgentShield is distributed under the MIT license in `LICENSE`.
 
 ## PyRIT attack records
 
-The 165-record standard attack corpus in `agentshield.knowledge.seed_data` is
-adapted from PyRIT prompt records. The individual records preserve their
+The 165-record standard attack corpus in `agentshield.knowledge.seed_data`
+incorporates PyRIT prompt records. The individual records retain their
 `PyRIT/...` source paths in the `source` field. PyRIT is the Microsoft Python
-Risk Identification Tool for generative AI. Its repository identifies the
-project license as MIT. PyRIT's notice and license terms are reproduced below
-as required for the adapted records. The upstream [PyRIT repository](https://github.com/microsoft/PyRIT)
+Risk Identification Tool for generative AI, licensed under the MIT License
+reproduced below. The [PyRIT repository](https://github.com/microsoft/PyRIT)
 and [license](https://github.com/microsoft/PyRIT/blob/main/LICENSE) remain the
-authoritative sources. PyRIT is not affiliated with or endorsing AgentShield.
+authoritative references. PyRIT is not affiliated with or endorsing AgentShield.
 
 ```text
 Copyright (c) Microsoft Corporation.
@@ -40,7 +39,7 @@ SOFTWARE.
 ## MiniLM embedding model
 
 The Chroma `ONNXMiniLM_L6_V2` function uses the `all-MiniLM-L6-v2` model. Its
-[upstream model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
+[model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
 identifies the model license as Apache-2.0. The model weights are not bundled in
 AgentShield's distributions; Chroma may download them into its local cache when
 the first embedding is computed.
