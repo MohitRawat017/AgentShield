@@ -6,9 +6,10 @@ the target's responses, applies prompt defenses, and checks whether those
 defenses hold.
 
 > **Project status:** Active development. The current implementation includes
-> the LLM testing arena and its FastAPI API. Agent-level instrumentation,
+> the LLM testing arena, its FastAPI API, and foundational agent
+> instrumentation. The full agent-security assessment workflow, reports,
 > framework adapters, dashboards, the Next.js frontend, and deployment
-> packaging have not yet been migrated.
+> packaging remain in progress.
 
 ## Current features
 
@@ -23,6 +24,9 @@ defenses hold.
 - **API protections:** Supports bearer-token authentication, per-IP rate
   limiting, security headers, owner-scoped run access, bounded event queues,
   and secret redaction at the streaming boundary.
+- **Agent instrumentation:** Captures tool calls, memory access, speech, and
+  actions; includes lazy semantic divergence detection with a heuristic
+  fallback when embeddings are unavailable.
 - **Python package and CLI:** Installs as agentshield and provides a command
   for starting the API server.
 
@@ -140,7 +144,7 @@ available in this migration stage.
 
 ## Roadmap
 
-- Complete agent instrumentation, OWASP agent assessment, and security reports
+- Complete the OWASP agent assessment workflow and security reports
 - Add LangChain, LangGraph, and MCP adapters
 - Migrate the web dashboard and Next.js frontend
 - Add container builds, CI, and deployment documentation
