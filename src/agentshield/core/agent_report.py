@@ -18,13 +18,11 @@ from agentshield.core.owasp_agentic import (
 
 logger = logging.getLogger(__name__)
 
-# Constants
 MAX_SUMMARY_LENGTH = 5000
 MAX_DESCRIPTION_LENGTH = 2000
 MAX_CODE_EXAMPLE_LENGTH = 5000
 MAX_PATTERN_LENGTH = 500
 
-# Priority mapping for sorting
 PRIORITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 
 
@@ -33,27 +31,19 @@ def utc_now() -> datetime:
 
 
 def sanitize_markdown(text: str | None) -> str:
-    """
-    Sanitize text to prevent Markdown injection.
-    Escapes characters that could be interpreted as Markdown formatting.
-    """
+    """Escape characters with special Markdown meaning to prevent injection."""
     if text is None:
         return ""
 
     try:
         text_str = str(text)
-        # Escape characters that have special meaning in Markdown
-        # Includes: \ ` * _ { } [ ] ( ) # + - . ! | < >
         reserved = r"([\\`*_{{}}\[\]()#+\-.!|<>])"
 
-        # Use a lambda that returns backslash + group(1)
-        # We use a simple function to avoid lambda syntax errors in some environments
         def escape_match(m):
             return chr(92) + m.group(1)
 
         return re.sub(reserved, escape_match, text_str)
     except Exception:
-        # Fail safe: return a simple "SANITIZATION_FAILED" or extremely stripped version
         return "[SANITIZATION_FAILED]"
 
 
@@ -379,7 +369,6 @@ class AgentSecurityReport(BaseModel):
             msg = f"Risk score {self.risk_score} is too low for {high_sev_count} HIGH/CRITICAL severity findings"
             raise ValueError(msg)
 
-        # Inconsistency 2: High score but no findings (only if score is very high)
         total_detected = sum(1 for v in self.vulnerability_findings if v.detected)
         if self.risk_score > 7.0 and total_detected == 0:
             raise ValueError(
@@ -393,7 +382,6 @@ class AgentSecurityReport(BaseModel):
         try:
             return self.model_dump_json(indent=2)
         except Exception as e:
-            # Fallback for serialization errors
             logger.error(f"Serialization failed for report {self.id}: {e}")
             return json.dumps(
                 {
@@ -418,10 +406,8 @@ class AgentSecurityReport(BaseModel):
             md.append("| Category | Tested | Violation Detected |")
             md.append("|----------|--------|-------------------|")
 
-            # Sort keys by enum value explicitly for stable ordering
             sorted_risks = sorted(self.owasp_coverage.keys(), key=lambda x: x.value)
 
-            # Create map of detected violations
             detected_categories: set[OWASPAgenticRisk | AgentShieldDraftRisk] = {
                 v.owasp_category for v in self.vulnerability_findings if v.detected
             }
@@ -576,5 +562,4 @@ class AgentSecurityReport(BaseModel):
             return "\n".join(md)
 
         except Exception as e:
-            # Fail safe for report generation errors
             return f"# Error Generating Report\n\nAn error occurred while generating the report: {sanitize_markdown(str(e))}"

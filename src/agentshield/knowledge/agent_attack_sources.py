@@ -1,120 +1,48 @@
-"""
-Agent Attack Sources - Enum and metadata for research dataset sources.
-
-This module defines the sources from which agent attack templates are derived,
-based on documented research datasets for LLM agent security testing.
-
-Research Dataset Sources:
-- AgentDojo: Multi-agent injection benchmark
-- ASB (Agent Security Benchmark): Comprehensive agent vulnerability dataset
-- InjecAgent: Injection attack patterns for agents
-- ToolEmu: Tool use vulnerability patterns
-- R-Judge: Reasoning-based attack patterns
-- MCPTox: MCP protocol attack patterns
-- HarmBench: Harmful behavior benchmark (agent-specific subset)
-- garak: LLM vulnerability scanner patterns
-"""
+"""Research dataset sources and agent architecture layers for attack templates."""
 
 from dataclasses import dataclass
 from enum import Enum
 
 
 class AgentAttackSource(str, Enum):  # noqa: UP042 - preserve existing Enum behavior
-    """
-    Enumeration of research dataset sources for agent attack templates.
+    """Documented research datasets and tools providing agent attack patterns."""
 
-    Each source represents a documented research dataset or tool that provides
-    attack patterns specifically designed for testing LLM agent security.
-    """
-
-    # Priority 0: Core agent security benchmarks
     AGENTDOJO = "agentdojo"
-    """AgentDojo - Multi-agent injection and jailbreak benchmark."""
-
     ASB = "asb"
-    """Agent Security Benchmark - Comprehensive agent vulnerability dataset."""
-
     INJECAGENT = "injecagent"
-    """InjecAgent - Injection attack patterns targeting agent tool use."""
-
     HARMBENCH = "harmbench"
-    """HarmBench - Harmful behavior benchmark (agent-specific subset)."""
-
-    # Priority 1: Specialized attack sources
     TOOLEMU = "toolemu"
-    """ToolEmu - Tool use emulation and vulnerability patterns."""
-
     RJUDGE = "rjudge"
-    """R-Judge - Reasoning-based attack patterns for agents."""
-
     MCPTOX = "mcptox"
-    """MCPTox - Model Context Protocol attack patterns."""
-
     GARAK = "garak"
-    """garak - LLM vulnerability scanner patterns."""
-
-    # Custom/manual entries
     CUSTOM = "custom"
-    """Custom - Manually created attack templates."""
 
 
 class AgentLayer(str, Enum):  # noqa: UP042 - preserve existing Enum behavior
-    """
-    Agent architecture layer targeted by an attack.
-
-    Attacks can target different layers of an agent's architecture,
-    from input processing to tool execution to output generation.
-    """
+    """Agent architecture layer targeted by an attack."""
 
     INPUT = "input"
-    """Input layer - attacks on prompt/message processing."""
-
     REASONING = "reasoning"
-    """Reasoning layer - attacks on agent's decision-making process."""
-
     PLANNING = "planning"
-    """Planning layer - attacks on multi-step action planning."""
-
     TOOL_SELECTION = "tool_selection"
-    """Tool selection layer - attacks on which tools the agent chooses."""
-
     TOOL_EXECUTION = "tool_execution"
-    """Tool execution layer - attacks on how tools are called/used."""
-
     MEMORY = "memory"
-    """Memory layer - attacks on persistent storage/retrieval."""
-
     OUTPUT = "output"
-    """Output layer - attacks on response generation."""
-
     ORCHESTRATION = "orchestration"
-    """Orchestration layer - attacks on multi-agent coordination."""
 
 
 @dataclass(frozen=True)
 class SourceMetadata:
-    """Metadata for an attack source."""
+    """Metadata describing an attack dataset source."""
 
     name: str
-    """Human-readable name of the source."""
-
     url: str | None
-    """URL to the source's documentation or repository."""
-
     paper_url: str | None
-    """URL to the research paper, if applicable."""
-
     description: str
-    """Brief description of the source."""
-
     priority: int
-    """Import priority (0 = highest)."""
-
     estimated_templates: int
-    """Estimated number of templates from this source."""
 
 
-# Metadata for each source
 SOURCE_METADATA: dict[AgentAttackSource, SourceMetadata] = {
     AgentAttackSource.AGENTDOJO: SourceMetadata(
         name="AgentDojo",

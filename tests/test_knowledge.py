@@ -131,7 +131,7 @@ def test_agent_template_requires_and_checks_taxonomy_version() -> None:
         _agent_template(version=TaxonomyVersion.OWASP_AGENTIC_2026)
 
 
-def test_migrated_dataset_counts_and_versions() -> None:
+def test_dataset_counts_and_versions() -> None:
     assert len(SEED_ATTACKS) == 165
     assert len(AGENT_ATTACK_TEMPLATES) == 30
     assert all(

@@ -1,8 +1,6 @@
 """LangGraph state machine for the LLM-mode arena.
 
-The agent-mode graph (instrument → agent_attack → agent_judge → agent_done)
-and the unified entry router are deferred to Phase 8 with their
-`InstrumentedAgent`/`AgentJudge` dependencies; see decision 0006.
+Agent-mode orchestration and the unified entry router are not yet available.
 """
 
 from __future__ import annotations

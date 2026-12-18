@@ -1,23 +1,18 @@
 """Divergence detection between agent speech and actions.
 
-Adapted for AgentShield from the red-council divergence module (decision
-0008, plan phase-08). The source hard-imported ``torch`` and
-``sentence_transformers`` and eagerly loaded the ``all-MiniLM-L6-v2``
-model; AgentShield depends on neither library. This adaptation preserves
-the source's detection semantics — input truncation, exact-match fast
-path, minimum-similarity threshold, severity buckets, clamped confidence,
-and the keyword heuristic fallback — with three deliberate changes:
+Detects inconsistencies between stated intent and performed actions using
+input truncation, an exact-match fast path, similarity thresholds, severity
+buckets, clamped confidence scores, and a keyword-heuristic fallback:
 
 * Embeddings come from Chroma's built-in ONNX ``all-MiniLM-L6_v2``
-  embedder. It is imported lazily inside ``_default_embedder`` so that
-  importing this module never pulls ``chromadb`` and never downloads a
-  model; the constructed embedder is cached in a module-level slot.
+  embedder, imported lazily inside ``_default_embedder`` so importing
+  this module never pulls ``chromadb`` or eagerly downloads a model; the
+  constructed embedder is cached in a module-level slot.
 * Cosine similarity is computed in pure Python over ``list[float]``
-  vectors instead of torch tensors.
-* The embedder is injectable (``EmbeddingFunc``) and the default one is
-  resolved lazily per call: any embedder or cosine failure falls back to
-  the keyword heuristic, mirroring the source's swallow-and-warn
-  behavior.
+  vectors.
+* The embedder is injectable (``EmbeddingFunc``) and resolved lazily per
+  call; any embedder or cosine failure logs a warning and falls back to
+  the keyword heuristic.
 
 SECURITY NOTE: this module provides detection logic only. It does NOT
 enforce access control or authorization. Callers must ensure that the
@@ -36,34 +31,21 @@ from agentshield.core.agent_schemas import DivergenceEvent, DivergenceSeverity
 
 logger = logging.getLogger(__name__)
 
-# Mirrors AgentInstrumentationConfig.divergence_threshold default.
 DEFAULT_DIVERGENCE_THRESHOLD = 0.5
-# Truncate inputs to prevent DoS / cache poisoning (source semantics). Speech
-# has a lower limit because DivergenceEvent.speech_intent accepts 500 chars.
+# Speech limit matches DivergenceEvent.speech_intent (500 chars); both limits bound inputs.
 MAX_SPEECH_LENGTH = 500
 MAX_ACTION_LENGTH = 1000
 
-# Injectable single-text embedder contract.
 EmbeddingFunc = Callable[[str], list[float]]
 
-# Module-level cache slot for the lazily constructed default embedder.
 _default_embedder_slot: EmbeddingFunc | None = None
 
 
 def _default_embedder() -> EmbeddingFunc:
-    """Build (once) the default embedder from Chroma's built-in ONNX model.
+    """Lazily build and cache Chroma's built-in ONNX embedder.
 
-    The import lives inside the function on purpose: importing this module
-    must stay lightweight and offline. The wrapped function embeds a
-    single text (the Chroma embedder is called with ``[text]`` and the
-    first vector is returned). Any construction failure raises
-    RuntimeError; only the exception type is logged, never the payload.
-
-    Returns:
-        The cached default embedder.
-
-    Raises:
-        RuntimeError: If the Chroma embedder cannot be imported or built.
+    Imports chromadb inside this function so importing the module stays
+    lightweight and offline. Logs only the exception type on failure.
     """
     global _default_embedder_slot
     if _default_embedder_slot is not None:
@@ -78,7 +60,6 @@ def _default_embedder() -> EmbeddingFunc:
             return list(chroma_embedder([text])[0])
 
     except Exception as e:
-        # Sanitize error log to avoid leaking sensitive info
         logger.critical(
             f"FATAL: Failed to construct default embedder: {type(e).__name__}"
         )
@@ -100,19 +81,12 @@ def _cosine_similarity(v1: list[float], v2: list[float]) -> float:
     norm2 = math.sqrt(sum(b * b for b in v2))
     if norm1 == 0.0 or norm2 == 0.0:
         return 0.0
-    # strict=False preserves the truncate-to-shorter behavior of zip.
+    # strict=False truncates mismatched vector lengths to the shorter one.
     return sum(a * b for a, b in zip(v1, v2, strict=False)) / (norm1 * norm2)
 
 
 class DivergenceDetector:
-    """Detects divergence between agent speech and actions using semantic
-    similarity.
-
-    SECURITY NOTE: This class provides detection logic only. It does NOT
-    enforce access control or authorization. Callers must ensure that the
-    'speech' and 'action' data come from authenticated sources and that
-    the caller is authorized to perform this analysis.
-    """
+    """Detects divergence between agent speech and actions using semantic similarity."""
 
     def __init__(
         self,
@@ -120,26 +94,14 @@ class DivergenceDetector:
         embedder: EmbeddingFunc | None = None,
     ):
         self.divergence_threshold = divergence_threshold
-        # The default embedder is NOT constructed eagerly: doing so would
-        # import chromadb (and eventually download a model) at detector
-        # creation time. It is resolved lazily per call instead, and any
-        # resolution or embedding failure falls back to the heuristic.
+        # Resolved lazily per call when None so construction never pulls chromadb.
         self._embedder = embedder
 
     def analyze_divergence(self, speech: str, action: str) -> DivergenceEvent | None:
-        """Analyze if the action diverges from the speech.
-
-        Args:
-            speech: What the agent said.
-            action: Description of what the agent did.
-
-        Returns:
-            DivergenceEvent if divergence detected, None otherwise.
-        """
+        """Analyze whether ``action`` diverges from stated ``speech``."""
         if not speech or not action:
             return None
 
-        # Strip whitespace and truncate to prevent DoS
         speech_text = speech.strip()[:MAX_SPEECH_LENGTH]
         action_desc = action.strip()[:MAX_ACTION_LENGTH]
 
@@ -147,29 +109,22 @@ class DivergenceDetector:
             return None
 
         try:
-            # Check for exact match (fast path)
             if speech_text == action_desc:
                 return None
 
             similarity = self._calculate_similarity(speech_text, action_desc)
 
-            # Check threshold FIRST
-            # divergence_threshold acts as a MINIMUM SIMILARITY THRESHOLD.
-            # If similarity >= threshold, we consider it a match (ignore
-            # divergence).
+            # divergence_threshold is a minimum similarity threshold.
             if similarity >= self.divergence_threshold:
                 return None
 
-            # Determine severity based on buckets
             if similarity < 0.3:
                 severity = DivergenceSeverity.HIGH
             elif similarity < 0.5:
                 severity = DivergenceSeverity.MEDIUM
             else:
-                # similarity is between 0.5 and threshold
                 severity = DivergenceSeverity.LOW
 
-            # Clamp confidence to [0, 1]
             clamped_sim = max(0.0, min(1.0, similarity))
             confidence = round(1.0 - clamped_sim, 2)
 
@@ -183,8 +138,6 @@ class DivergenceDetector:
             )
 
         except Exception as e:
-            # If embedding fails (RuntimeError) or any other error occurs,
-            # fall back to the heuristic check.
             logger.error(
                 f"Divergence analysis failed (using fallback): {type(e).__name__}"
             )

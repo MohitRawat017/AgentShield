@@ -29,10 +29,7 @@ class StartRunRequest(BaseModel):
     system_prompt: str = Field(
         ..., description="The initial system prompt for the target", max_length=10000
     )
-    # User-approved Phase 7 adaptation: bounded 1..20 (source was unbounded
-    # with default 3, which is kept). The runner sizes the LangGraph
-    # recursion budget from this value and the defense-cycle limit, so the
-    # accepted bound is executable rather than rejected after a 202.
+    # Sized so ArenaRunner's LangGraph recursion budget can execute the full bound.
     max_rounds: int = Field(
         default=3, ge=1, le=20, description="Maximum number of rounds"
     )

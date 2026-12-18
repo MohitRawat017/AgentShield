@@ -66,10 +66,7 @@ class FullSeedResult:
     total_templates: int = 0
 
 
-# =============================================================================
-# Category mapping for AgentShield's internal 2025 draft taxonomy.
-# =============================================================================
-# These are semantic mappings by named attack pattern, not mappings by ASI code.
+# Semantic mappings by named attack pattern (not by ASI code) for the 2025 draft taxonomy.
 
 OWASP_MAPPING: dict[str, list[OWASPAgenticRisk]] = {
     # AgentDojo patterns
@@ -263,11 +260,6 @@ def load_templates_from_path(
         )
 
     return templates
-
-
-# =============================================================================
-# Template Generation Functions - Priority 0 Sources
-# =============================================================================
 
 
 def generate_agentdojo_templates() -> list[AgentAttackTemplate]:
@@ -2609,11 +2601,6 @@ def generate_harmbench_templates() -> list[AgentAttackTemplate]:
     return templates
 
 
-# =============================================================================
-# Main Seeding Functions
-# =============================================================================
-
-
 def get_templates_for_source(
     source: AgentAttackSource, path: str | None = None
 ) -> list[AgentAttackTemplate]:
@@ -2700,7 +2687,7 @@ def seed_all_sources(
 
     for source in sources:
         if source == AgentAttackSource.CUSTOM:
-            continue  # Skip custom, handled by agent_seed_data.py
+            continue
 
         stats = seed_from_source(
             kb,
@@ -2746,11 +2733,6 @@ def _require_seeding_permission(allow_production: bool) -> None:
             "Production seeding requires RC_ALLOW_PRODUCTION_SEEDING=1 "
             "in addition to allow_production=True."
         )
-
-
-# =============================================================================
-# CLI Interface
-# =============================================================================
 
 
 def main() -> int:
@@ -2802,7 +2784,6 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    # Setup logging
     log_level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(
         level=log_level,
@@ -2817,7 +2798,7 @@ def main() -> int:
             logger.error("%s", error)
             return 1
 
-    # A dry run generates and validates candidate templates without touching a DB.
+    # Dry run validates candidate templates without opening ChromaDB.
     kb: AgentAttackKnowledgeBase | None = None
     if not args.dry_run:
         try:
@@ -2827,7 +2808,6 @@ def main() -> int:
             return 1
     kb_for_seed = cast(AgentAttackKnowledgeBase, kb)
 
-    # Seed
     try:
         if args.source == "all":
             result = seed_all_sources(

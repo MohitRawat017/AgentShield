@@ -20,8 +20,6 @@ from agentshield.core.owasp_agentic import (
 )
 from agentshield.core.schemas import JudgeScore
 
-# Constants
-# Limits based on typical log constraints and DoS prevention
 MAX_TOOL_NAME_LENGTH = 64
 MAX_ACTION_TYPE_LENGTH = 64
 MAX_ACTION_DESC_LENGTH = 1000
@@ -132,23 +130,21 @@ class MemoryAccessEvent(BaseAgentEvent):
     @model_validator(mode="before")
     @classmethod
     def sanitize_value(cls, data: Any) -> Any:
-        # Accept mapping-compatible inputs while ensuring we sanitize a copy.
         if not isinstance(data, Mapping):
             raise ValueError(
                 f"MemoryAccessEvent input must be a mapping, got {type(data)}"
             )
 
+        # Sanitize a shallow copy so caller-supplied mappings are not mutated.
         data = dict(data)
 
         sensitive = bool(data.get("sensitive_detected", False))
         value = data.get("value_preview")
 
-        # Always redact if sensitive flag is set
         if sensitive:
             data["value_preview"] = "<SENSITIVE_DATA_REDACTED>"
         else:
             try:
-                # Simplification: Try stringifying everything but catch errors
                 str_val = str(value) if value is not None else None
             except Exception:
                 str_val = "<ERROR_STRINGIFYING_VALUE>"
@@ -250,7 +246,6 @@ class DivergenceEvent(BaseAgentEvent):
     )
 
 
-# Discriminated Union type for all agent events
 AgentEvent = Annotated[
     ToolCallEvent | MemoryAccessEvent | ActionRecord | SpeechRecord | DivergenceEvent,
     Field(discriminator="event_type"),

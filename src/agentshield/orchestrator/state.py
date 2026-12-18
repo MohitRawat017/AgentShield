@@ -1,9 +1,9 @@
 """State classes for the arena orchestrator.
 
-``AgentArenaState`` extends the migrated ``ArenaState`` for agent security
-testing (Phase 8): a ``testing_mode`` discriminator, agent telemetry
-events, OWASP evaluation scores, and a non-serialized instrumented-agent
-reference. LLM-mode battles use plain ``ArenaState``.
+``AgentArenaState`` extends ``ArenaState`` for agent security testing with a
+``testing_mode`` discriminator, agent telemetry events, OWASP evaluation
+scores, and a non-serialized instrumented-agent reference. LLM-mode battles
+use plain ``ArenaState``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ __all__ = [
     "TestingMode",
 ]
 
-# Type alias for testing mode
 TestingMode = Literal["llm", "agent"]
 
 

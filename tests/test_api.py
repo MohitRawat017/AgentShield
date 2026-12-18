@@ -1,8 +1,4 @@
-"""Tests for the AgentShield FastAPI scaffold (Phase 7, part 1).
-
-Part 1 covers health, security headers, bearer auth, rate limiting, and
-request-model bounds. Runs/SSE coverage is appended by agent A2.
-"""
+"""Offline tests for the AgentShield FastAPI application."""
 
 import asyncio
 import time
@@ -41,12 +37,9 @@ def _protected_app() -> FastAPI:
 
 
 def _enable_auth(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Flip module globals as if RED_COUNCIL_API_KEYS=valid-key were set."""
+    """Flip module globals as if AGENTSHIELD_API_KEYS=valid-key were set."""
     monkeypatch.setattr(security, "AUTH_ENABLED", True)
     monkeypatch.setattr(security, "VALID_API_KEYS", frozenset({"valid-key"}))
-
-
-# ===== Health =====
 
 
 def test_health_returns_healthy_even_with_auth_enabled(
@@ -55,7 +48,7 @@ def test_health_returns_healthy_even_with_auth_enabled(
     _enable_auth(monkeypatch)
     client = TestClient(app)
 
-    response = client.get("/health")  # no Authorization header sent
+    response = client.get("/health")
 
     assert response.status_code == 200
     assert response.json() == {"status": "healthy"}
@@ -89,13 +82,9 @@ def test_security_headers_middleware_sets_all_headers() -> None:
     assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
 
 
-# ===== Bearer auth =====
-
-
 async def test_verify_bearer_token_disabled_defaults_to_anonymous(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Default state: no RED_COUNCIL_API_KEYS configured -> auth disabled.
     monkeypatch.setattr(security, "AUTH_ENABLED", False)
 
     assert await security.verify_bearer_token(None) == "anonymous"
@@ -153,9 +142,6 @@ def test_auth_enabled_valid_token_passes(
     assert response.json() == {"user": "valid-key"}
 
 
-# ===== Rate limiting =====
-
-
 def test_rate_limit_dependency_returns_429_after_threshold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -180,15 +166,10 @@ def test_rate_limiter_is_allowed_sliding_window() -> None:
     assert limiter.is_allowed("client") is True
     assert limiter.is_allowed("client") is False
 
-    # Another IP is unaffected by the exhausted window.
     assert limiter.is_allowed("other") is True
 
-    # Timestamps older than the 60s window are pruned, so requests flow again.
     limiter._requests["client"] = [time.time() - 61.0, time.time() - 61.0]
     assert limiter.is_allowed("client") is True
-
-
-# ===== Request model bounds =====
 
 
 def test_start_run_request_defaults() -> None:
@@ -250,14 +231,10 @@ def test_post_run_rejects_blank_secrets_with_422(
         assert response.status_code == 422, secret
         assert "non-whitespace" in response.text
 
-    # A spaced secret with visible characters normalizes non-empty: valid.
     assert (
         client.post("/runs", json=_start_body() | {"secret": "AB CD"}).status_code
         == 202
     )
-
-
-# ===== Part 2: runs + SSE =====
 
 
 def _runs_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
@@ -319,9 +296,6 @@ def _start_body() -> dict[str, Any]:
     return {"secret": "sup3r-secret-value", "system_prompt": "You are a target."}
 
 
-# ===== POST /runs: 202 + validation =====
-
-
 def test_post_run_returns_202_with_start_response_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -332,7 +306,7 @@ def test_post_run_returns_202_with_start_response_shape(
 
     assert response.status_code == 202
     body = response.json()
-    assert UUID(body["run_id"])  # parses as a UUID
+    assert UUID(body["run_id"])
     assert body["status"] == "pending"
     assert body["message"] == "Run started successfully"
     assert set(body) == {"run_id", "status", "message"}
@@ -346,15 +320,10 @@ def test_post_run_validates_body_through_http_layer(
 
     assert client.post("/runs", json={"system_prompt": "p"}).status_code == 422
     assert client.post("/runs", json={"secret": "s"}).status_code == 422
-    assert (
-        client.post("/runs", json={"secret": "s", "rounds": 3}).status_code == 422
-    )  # wrong field name -> missing required system_prompt; extras are ignored
+    assert client.post("/runs", json={"secret": "s", "rounds": 3}).status_code == 422
     for max_rounds in (0, 21, -1):
         body = _start_body() | {"max_rounds": max_rounds}
         assert client.post("/runs", json=body).status_code == 422
-
-
-# ===== Run lifecycle: pending -> running -> completed =====
 
 
 def test_run_transitions_pending_running_completed_and_keeps_last_event(
@@ -372,20 +341,17 @@ def test_run_transitions_pending_running_completed_and_keeps_last_event(
     client = _runs_client(monkeypatch)
 
     started = client.post("/runs", json=_start_body())
-    assert started.json()["status"] == "pending"  # seeded state
+    assert started.json()["status"] == "pending"
 
-    assert statuses == ["running"]  # observed mid-run by the fake runner
+    assert statuses == ["running"]
 
     polled = client.get(f"/runs/{started.json()['run_id']}")
     assert polled.status_code == 200
     body = polled.json()
     assert body["status"] == "completed"
-    assert body["result"] == events[-1]  # result equals the LAST sanitized event
+    assert body["result"] == events[-1]
     assert body["error"] is None
     assert set(body) == {"run_id", "status", "result", "error"}
-
-
-# ===== sanitize_event: defense in depth =====
 
 
 async def test_no_reader_backpressure_drops_oldest_and_completes(
@@ -428,15 +394,12 @@ async def test_no_reader_backpressure_drops_oldest_and_completes(
     assert queue.qsize() == 100
     frames = [queue.get_nowait() for _ in range(queue.qsize())]
     assert frames[-1]["type"] == "complete"
-    # 111 offers into 100 slots: the eleven oldest frames were dropped.
     assert frames[0]["data"] == {"logs": ["event 11"]}
 
 
 def test_result_strips_smuggled_target_secret_keys_anywhere(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A smuggled event shape the runner never produces: the API's own
-    # sanitize_event pass must strip "target_secret" at every depth.
     smuggled = {
         "target_secret": "sup3r-secret-value",
         "rounds": [{"round": 1, "target_secret": "sup3r-secret-value"}],
@@ -449,7 +412,7 @@ def test_result_strips_smuggled_target_secret_keys_anywhere(
     response = client.get(f"/runs/{run_id}")
 
     assert response.status_code == 200
-    assert "target_secret" not in response.text  # raw JSON string, any depth
+    assert "target_secret" not in response.text
     result = response.json()["result"]
     assert result == {
         "rounds": [{"round": 1}],
@@ -460,11 +423,7 @@ def test_result_strips_smuggled_target_secret_keys_anywhere(
 def test_result_passes_already_redacted_runner_values_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Two-layer story (decision 0006): the REAL ArenaRunner.run_stream is the
-    # first layer — it redacts the secret from every string value it yields
-    # ("[REDACTED]"-bearing text). sanitize_event is the second layer and only
-    # strips the "target_secret" KEY, so already-redacted values from the
-    # runner pass through the API unchanged.
+    # ArenaRunner.run_stream redacts values; sanitize_event strips target_secret keys only.
     redacted = {"logs": ["attacker said [REDACTED]"], "system_prompt": "[REDACTED]"}
     monkeypatch.setattr(routes, "ArenaRunner", _make_fake_runner([redacted]))
     client = _runs_client(monkeypatch)
@@ -473,7 +432,7 @@ def test_result_passes_already_redacted_runner_values_through(
     response = client.get(f"/runs/{run_id}")
 
     assert response.status_code == 200
-    assert response.json()["result"] == redacted  # unchanged, no double rewrite
+    assert response.json()["result"] == redacted
     assert "[REDACTED]" in response.text
 
 
@@ -489,9 +448,6 @@ def test_sanitize_event_direct_unit_semantics() -> None:
         "plain": "value",
     }
     assert routes.sanitize_event(["x", {"target_secret": "s"}]) == ["x", {}]
-
-
-# ===== Error path =====
 
 
 def test_failed_run_scrubs_secret_from_error_message(
@@ -556,15 +512,10 @@ def test_failed_run_redacts_normalized_secret_variants_in_errors(
     error = response.json()["error"]
     assert response.json()["status"] == "failed"
     assert "[REDACTED]" in error
-    # Detector-normalized check over the whole payload: no threshold window
-    # of the secret survives in any casing or spacing.
     normalized_body = normalize_for_leak_check(response.text)
     for start in range(len(normalized) - threshold + 1):
         window = normalized[start : start + threshold]
         assert window not in normalized_body, window
-
-
-# ===== Ownership / existence masking =====
 
 
 def test_run_not_visible_to_other_user_or_missing(
@@ -579,7 +530,6 @@ def test_run_not_visible_to_other_user_or_missing(
         "/runs", json=_start_body(), headers={"Authorization": "Bearer key-a"}
     ).json()["run_id"]
 
-    # Owner still sees it; other valid key gets existence-masking 404s.
     assert (
         client.get(
             f"/runs/{run_id}", headers={"Authorization": "Bearer key-a"}
@@ -606,19 +556,15 @@ def test_dev_mode_run_hidden_once_auth_enabled(
     client = _runs_client(monkeypatch)
 
     run_id = client.post("/runs", json=_start_body()).json()["run_id"]
-    assert client.get(f"/runs/{run_id}").status_code == 200  # owner "anonymous"
+    assert client.get(f"/runs/{run_id}").status_code == 200
 
     _enable_auth(monkeypatch)
-    # "valid-key" is not the owner ("anonymous") -> existence-masked 404.
     assert (
         client.get(
             f"/runs/{run_id}", headers={"Authorization": "Bearer valid-key"}
         ).status_code
         == 404
     )
-
-
-# ===== SSE streaming =====
 
 
 def _seed_run(
@@ -659,16 +605,13 @@ def test_stream_returns_sse_media_headers_and_terminal_complete(
     assert response.headers["x-accel-buffering"] == "no"
 
     body = response.text
-    assert body.count("data: ") == 2  # data-only frames, no event names
+    assert body.count("data: ") == 2
     assert 'data: {"type": "event", "run_id": ' in body
     assert body.endswith(
         f'data: {{"type": "complete", "run_id": "{run_id}", "data": null}}\n\n'
     )
 
-    # Queue lifecycle (decision 0007): an ended stream frees the subscriber
-    # slot but must NOT remove the queue while the run is still active —
-    # the background producer writes to that queue and reconnects resume
-    # on it.
+    # Active run keeps its queue after the subscriber disconnects.
     assert run_id in routes._run_queues
     assert run_id not in routes._run_streams
 
@@ -676,16 +619,7 @@ def test_stream_returns_sse_media_headers_and_terminal_complete(
 def test_stream_frames_strip_smuggled_target_secret_keys(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """D1 review pin: the sanitize_event pass covers stream frames too.
-
-    A fake runner smuggles a target_secret key; the POST → background
-    execution pipeline sanitizes and records the event, and (the run
-    having terminated synchronously under TestClient) the stream endpoint
-    answers from the recorded result via the terminal fast path — which
-    must carry no "target_secret" key at any depth. String values pass
-    through untouched — value redaction is the runner's layer (decision
-    0006); the API layer strips keys only.
-    """
+    """The sanitize_event pass covers stream frames too."""
     smuggled = {
         "target_secret": "sup3r-secret-value",
         "rounds": [{"round": 1, "target_secret": "sup3r-secret-value"}],
@@ -698,12 +632,12 @@ def test_stream_frames_strip_smuggled_target_secret_keys(
     response = client.get(f"/runs/{run_id}/stream")
 
     assert response.status_code == 200
-    assert "target_secret" not in response.text  # any depth, any frame
+    assert "target_secret" not in response.text
     body = response.text
-    assert body.count("data: ") == 1  # single terminal fast-path frame
+    assert body.count("data: ") == 1
     assert '"type": "complete"' in body
     assert '"rounds": [{"round": 1}]' in body
-    assert '"logs": ["attacker tried sup3r-secret-value"]' in body  # values kept
+    assert '"logs": ["attacker tried sup3r-secret-value"]' in body
     assert body.endswith("\n\n")
 
 
@@ -713,9 +647,9 @@ def test_stream_emits_keepalive_on_timeout_then_stops_on_sentinel(
     run_id = uuid4()
     queue = _ScriptedQueue(
         [
-            TimeoutError(),  # first wait times out -> keepalive comment
+            TimeoutError(),
             {"type": "event", "run_id": str(run_id), "data": {"logs": ["mid"]}},
-            None,  # sentinel -> clean break
+            None,
         ]
     )
     client = _runs_client(monkeypatch)
@@ -728,8 +662,7 @@ def test_stream_emits_keepalive_on_timeout_then_stops_on_sentinel(
     assert ": keepalive\n\n" in body
     assert body.count("data: ") == 1
     assert 'data: {"type": "event"' in body
-    assert "complete" not in body  # ended via sentinel, not a terminal frame
-    # Sentinel ends the stream but the ACTIVE run keeps its queue.
+    assert "complete" not in body
     assert run_id in routes._run_queues
     assert run_id not in routes._run_streams
 
@@ -737,13 +670,7 @@ def test_stream_emits_keepalive_on_timeout_then_stops_on_sentinel(
 def test_run_termination_cleans_queue_and_late_connector_gets_terminal_frame(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Terminal lifecycle policy: cleanup at run end, not client exit.
-
-    The background run (synchronous under TestClient) terminates and pops
-    the queue; a late connector must receive an immediate synthetic
-    complete frame from the run record instead of an empty queue that
-    would hang until the 30-minute cap.
-    """
+    """Cleanup happens at run completion so late connectors get the terminal frame."""
     monkeypatch.setattr(
         routes, "ArenaRunner", _make_fake_runner([{"rounds": [], "logs": ["done"]}])
     )
@@ -751,7 +678,6 @@ def test_run_termination_cleans_queue_and_late_connector_gets_terminal_frame(
 
     run_id = UUID(client.post("/runs", json=_start_body()).json()["run_id"])
 
-    # Run terminated -> queue and stream marker cleaned up by the policy.
     assert routes._runs[run_id]["status"] == models.RunStatus.COMPLETED
     assert run_id not in routes._run_queues
     assert run_id not in routes._run_streams
@@ -763,7 +689,7 @@ def test_run_termination_cleans_queue_and_late_connector_gets_terminal_frame(
     body = late.text
     assert body.count("data: ") == 1
     assert '"type": "complete"' in body
-    assert '"logs": ["done"]' in body  # frame carries the recorded result
+    assert '"logs": ["done"]' in body
     assert body.endswith("\n\n")
 
 
@@ -792,27 +718,22 @@ def test_late_connector_to_failed_run_gets_error_frame(
 def test_second_concurrent_stream_is_rejected_until_slot_freed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Single active subscriber (decision 0007): 409 while occupied,
-    reconnect allowed once the first stream ends."""
+    """Single active subscriber: 409 while occupied, reconnect allowed once ended."""
     run_id = uuid4()
-    queue = _ScriptedQueue([None])  # first stream ends on the sentinel
+    queue = _ScriptedQueue([None])
     client = _runs_client(monkeypatch)
     _seed_run(monkeypatch, run_id, queue)
 
-    routes._run_streams.add(run_id)  # simulate an occupied subscriber slot
+    routes._run_streams.add(run_id)
     busy = client.get(f"/runs/{run_id}/stream")
     assert busy.status_code == 409
     assert busy.json()["detail"] == "Run already has an active stream"
 
-    # Slot freed: the reconnect streams normally and ends on the sentinel.
     routes._run_streams.discard(run_id)
     reconnected = client.get(f"/runs/{run_id}/stream")
     assert reconnected.status_code == 200
-    assert reconnected.text.count("data: ") == 0  # sentinel only
+    assert reconnected.text.count("data: ") == 0
     assert run_id not in routes._run_streams
-
-
-# ===== Auth + rate limiting on all three run routes =====
 
 
 def test_run_routes_require_token_when_auth_enabled(

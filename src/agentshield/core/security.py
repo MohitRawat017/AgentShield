@@ -5,38 +5,29 @@ from threading import Lock
 
 import nh3
 
-# Fixed-window rate limiting storage (process-local and in-memory).
-# Key: client_id, Value: (request_count, window_start_time)
 _RATE_LIMITS: dict[str, tuple[int, float]] = {}
 _RATE_LIMIT_LOCK = Lock()
 _LAST_CLEANUP = 0.0
 
 RATE_LIMIT_REQUESTS = 50
-RATE_LIMIT_WINDOW = 60  # seconds
+RATE_LIMIT_WINDOW = 60
 
-# Allowed tags for UI rendering (safe subset)
 ALLOWED_TAGS = {"p", "b", "i", "code", "pre", "ul", "li", "br", "strong", "em"}
 
 
 def sanitize_output(text: str) -> str:
-    """
-    Sanitizes text for display in the UI to prevent XSS.
-    All LLM outputs must pass through this before rendering in the DASHBOARD.
+    """Sanitize text for UI presentation to prevent XSS.
 
     CRITICAL: Do NOT use this for storage or execution paths (Attacker -> Target),
-    as it will neutralize red-team payloads. Use only for UI presentation.
+    as it will neutralize red-team payloads.
     """
     if not text:
         return ""
-    # nh3 is a Rust-based HTML sanitizer (faster and safer than bleach)
     return nh3.clean(text, tags=ALLOWED_TAGS)
 
 
 def validate_input(text: str, max_length: int = 10000) -> str:
-    """
-    Validates user/LLM input.
-    - Checks length
-    """
+    """Validate and trim non-empty text within ``max_length``."""
     if not text:
         raise ValueError("Input cannot be empty")
 

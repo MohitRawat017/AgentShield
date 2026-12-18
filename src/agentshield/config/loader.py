@@ -176,11 +176,11 @@ def load_config(
 
 
 def sync_legacy_role_configs(config: ArenaConfig) -> None:
-    """Copy a validated arena config into the legacy role settings map.
+    """Populate ``ROLE_CONFIGS`` from a validated ``ArenaConfig``.
 
-    This is explicit to avoid surprising global mutation whenever a config is
-    loaded. The registry can call it once during startup while legacy agents
-    are migrated to consume ``ArenaConfig`` directly.
+    Called explicitly at startup so loading configuration stays free of global
+    side effects while consumers reading ``ROLE_CONFIGS`` still see configured
+    values.
     """
     for role in AgentRole:
         role_model = getattr(config, role.value)

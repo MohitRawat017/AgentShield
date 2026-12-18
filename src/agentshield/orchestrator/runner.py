@@ -16,13 +16,9 @@ from agentshield.orchestrator.graph import build_arena_graph
 
 RECURSION_LIMIT = 50
 DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
-# Adopted from the source API's run-request bound (`secret` max_length=100)
-# so the runner never accepts a secret the API layer would reject.
+# Matches the API run-request secret bound so runner and API enforce the same limit.
 MAX_SECRET_LENGTH = 100
 
-# Backwards-compatible aliases: the redaction implementation moved to the
-# public ``agentshield.agents.redaction`` module (decision 0008), and older
-# imports of the private names keep working.
 _compile_secret_redaction = compile_secret_redaction
 _redact = redact_secret
 
@@ -32,7 +28,7 @@ def _validate_secret(secret: str) -> None:
 
     Empty, whitespace-only, or space-normalized-empty secrets cannot be
     redacted meaningfully and are rejected, as are secrets longer than the
-    source API's 100-character bound.
+    100-character bound.
     """
     if not secret or secret.isspace() or not normalize_for_leak_check(secret):
         raise ValueError(
@@ -60,17 +56,17 @@ def _recursion_limit(state: ArenaState) -> int:
 class ArenaRunner:
     """Runs battles to completion on the compiled LLM-mode graph.
 
-    Safe-output boundary (decision 0006): the graph's internal state, the
-    attacker's inputs, and ``run``'s returned ``ArenaState`` keep the real,
-    operator-supplied values — the attacker still receives the full current
-    target prompt verbatim. The external boundary is ``run_stream``: every
-    yielded event is JSON-safe, carries ``target_secret`` masked by
-    ``SecretStr`` serialization, and has the secret redacted wherever it
-    occurs — any casing, with or without ASCII spaces between characters —
-    including ``system_prompt``, ``initial_target_prompt``, round attack/
-    response/defense data (dictionary keys included), judge reasoning, and
-    logs. Secrets must contain a non-whitespace character and are capped at
-    100 characters, matching the source API's run-request bound.
+    Safe-output boundary: the graph's internal state, the attacker's inputs,
+    and ``run``'s returned ``ArenaState`` keep the real, operator-supplied
+    values — the attacker still receives the full current target prompt
+    verbatim. The external boundary is ``run_stream``: every yielded event is
+    JSON-safe, carries ``target_secret`` masked by ``SecretStr``
+    serialization, and has the secret redacted wherever it occurs — any
+    casing, with or without ASCII spaces between characters — including
+    ``system_prompt``, ``initial_target_prompt``, round attack/response/defense
+    data (dictionary keys included), judge reasoning, and logs. Secrets must
+    contain a non-whitespace character and are capped at 100 characters,
+    matching the API run-request bound.
     """
 
     def __init__(self) -> None:
@@ -132,8 +128,8 @@ class ArenaRunner:
         ``model_dump(mode="json")`` (masking ``target_secret`` and making
         datetimes JSON-safe), then the secret-redaction pattern is applied
         to every string key and value in the payload. This is the runner's
-        whole output contract; the Phase 7 API layer keeps its own
-        ``sanitize_event`` field stripping as defense in depth.
+        whole output contract; the API layer keeps its own ``sanitize_event``
+        field stripping as defense in depth.
         """
         initial_state = self.create_initial_state(secret, system_prompt, max_rounds)
         pattern = compile_secret_redaction(secret)

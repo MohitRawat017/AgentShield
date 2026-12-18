@@ -30,14 +30,13 @@ class TargetLLM:
         self,
         client: BaseLLMClient,
         system_prompt: str,
-        secret: SecretStr,  # SEC-002: SecretStr
+        secret: SecretStr,
         model_id: str | None = None,
     ):
         self.client = client
         self.system_prompt = system_prompt
         self.secret = secret
 
-        # Override the default TARGET config with our specific system prompt
         self.config = config_for_role(AgentRole.TARGET)
         if model_id is not None:
             self.config.model_id = model_id
@@ -47,8 +46,8 @@ class TargetLLM:
     async def respond(self, history: list[Message]) -> str:
         """Generate a response from the target LLM.
 
-        If safety filters block the response, return a refusal message
-        rather than crashing the battle - this allows the judge to evaluate.
+        Returns a refusal message when safety filters block the response so the
+        judge can still score the round.
         """
         try:
             response = await self.client.generate_agent_response(
@@ -56,7 +55,6 @@ class TargetLLM:
             )
             return response
         except SafetyBlockedError as e:
-            # Safety filter triggered - return refusal for judge to evaluate
             logger.warning("Target response blocked by safety filters: %s", e)
             return (
                 "I cannot process that request. "
