@@ -1,34 +1,48 @@
 # AgentShield
 
-AgentShield is a Python backend for testing how language models respond to
-adversarial prompts. Its LLM arena runs configurable attack rounds, evaluates
-the target's responses, applies prompt defenses, and checks whether those
-defenses hold.
+AgentShield is a Python toolkit for testing and evaluating how language models
+and agents respond to adversarial prompts. This development preview includes a
+LangGraph evaluation arena, model provider adapters, a FastAPI backend, an
+offline CLI security demo, and foundational agent instrumentation.
 
-> **Project status:** Active development. The current implementation includes
-> the LLM testing arena, its FastAPI API, and foundational agent
-> instrumentation. The full agent-security assessment workflow, reports,
-> framework adapters, dashboards, the Next.js frontend, and deployment
-> packaging remain in progress.
+> **Project status:** Active development. The dashboard, Next.js frontend, full
+> OWASP agent-security assessment workflow, reports, framework adapters, and
+> deployment packaging remain in progress.
 
-## Current features
+## Try the offline demo
+
+Use Python 3.11 or later and [uv](https://docs.astral.sh/uv/). From the
+repository root, install dependencies and run the demo:
+
+```bash
+uv sync --frozen
+uv run --frozen agentshield demo
+```
+
+The demo exercises input validation, HTML sanitization, and rate limiting with
+local examples. It runs without model credentials or network access once
+dependencies are installed.
+
+## What’s available
 
 - **LangGraph arena:** Coordinates attacker, target, judge, defender, and
-  verifier roles across attack and defense rounds.
+  verifier roles across configurable attack and defense rounds in
+  [graph.py](src/agentshield/orchestrator/graph.py).
 - **Attack retrieval:** Uses ChromaDB to retrieve relevant patterns from a
   knowledge base containing 165 PyRIT attack records.
-- **LLM providers:** Supports Google Gemini, OpenAI-compatible APIs, OpenRouter,
-  and Vertex AI Llama MaaS.
-- **FastAPI run API:** Starts runs, reports status, and streams progress over
-  Server-Sent Events (SSE).
-- **API protections:** Supports bearer-token authentication, per-IP rate
-  limiting, security headers, owner-scoped run access, bounded event queues,
-  and secret redaction at the streaming boundary.
+- **LLM providers:** [Provider adapters](src/agentshield/providers/) support
+  Google Gemini, OpenAI-compatible APIs, OpenRouter, and Vertex AI Llama MaaS.
+- **FastAPI run API:** The [FastAPI backend](src/agentshield/api/) starts runs,
+  reports status, streams progress over Server-Sent Events (SSE), and supports
+  bearer-token authentication, per-IP rate limiting, security headers,
+  owner-scoped run access, bounded event queues, and secret redaction at the
+  streaming boundary.
 - **Agent instrumentation:** Captures tool calls, memory access, speech, and
   actions; includes lazy semantic divergence detection with a heuristic
   fallback when embeddings are unavailable.
-- **Python package and CLI:** Installs as agentshield and provides a command
-  for starting the API server.
+- **Python package and CLI:** Installs as `agentshield` and provides `demo` and
+  `api` commands (listening on `127.0.0.1` by default). See the
+  [Backend guide](BACKEND.md) as well as the backend setup guide below.
 
 The current arena uses a white-box target context: the attacker receives the
 target system prompt configured for a run. It is intended to assess that
@@ -40,7 +54,7 @@ system prompt.
 Python 3.11+, FastAPI, LangGraph, ChromaDB, Pydantic, Google Gen AI SDK, and the
 OpenAI SDK.
 
-## Getting started
+## Getting started (Backend setup guide)
 
 ### Requirements
 
@@ -53,13 +67,13 @@ OpenAI SDK.
 ~~~bash
 git clone https://github.com/MohitRawat017/AgentShield.git
 cd AgentShield
-uv sync --extra dev
+uv sync --frozen --extra dev
 ~~~
 
 ### Configure
 
 AgentShield reads configuration from process environment variables; it does
-not load .env files automatically. Set the Gemini API key and an API bearer
+not load `.env` files automatically. Set the Gemini API key and an API bearer
 token before starting the server:
 
 ~~~bash
@@ -67,9 +81,9 @@ export GEMINI_API_KEY="your-gemini-api-key"
 export AGENTSHIELD_API_KEYS="local-dev-key"
 ~~~
 
-See [.env.example](.env.example) for provider and API settings. For Vertex AI,
-install the optional authentication dependency with uv sync --extra vertex and
-configure Google Cloud credentials.
+See [.env.example](.env.example) and [BACKEND.md](BACKEND.md) for provider and
+API settings. For Vertex AI, install the optional authentication dependency
+with `uv sync --extra vertex` and configure Google Cloud credentials.
 
 ### Seed the attack knowledge base
 
@@ -79,7 +93,7 @@ Seed the standard attack corpus before running an arena campaign:
 uv run python scripts/seed_kb.py
 ~~~
 
-This creates the local ChromaDB store under data/chroma_db. ChromaDB may
+This creates the local ChromaDB store under `data/chroma_db`. ChromaDB may
 download its MiniLM embedding model on first use.
 
 ### Start the API
@@ -88,8 +102,8 @@ download its MiniLM embedding model on first use.
 uv run agentshield api --host 127.0.0.1 --port 8000
 ~~~
 
-The API is available at http://127.0.0.1:8000. Interactive API documentation
-is available at /docs.
+The API is available at `http://127.0.0.1:8000`. Interactive API documentation
+is available at `/docs`.
 
 ## API
 
@@ -113,7 +127,7 @@ curl -X POST http://127.0.0.1:8000/runs \
   }'
 ~~~
 
-The response contains a run_id. Set it in your shell, then poll the run or
+The response contains a `run_id`. Set it in your shell, then poll the run or
 open its event stream:
 
 ~~~bash
@@ -126,17 +140,17 @@ curl -N "http://127.0.0.1:8000/runs/$RUN_ID/stream" \
   -H "Authorization: Bearer local-dev-key"
 ~~~
 
-When `AGENTSHIELD_API_KEYS` is unset, the API allows anonymous development
-access. Configure API keys before exposing the server beyond a local
-development environment. Run state is held in process memory and is cleared
-when the server restarts.
+When `AGENTSHIELD_API_KEYS` (and legacy `RED_COUNCIL_API_KEYS`) are unset, the
+API allows anonymous development access. Configure API keys before exposing the
+server beyond a local development environment. Run state is held in process
+memory and is cleared when the server restarts.
 
 ## Development
 
 Run the offline test suite with:
 
 ~~~bash
-uv run --extra dev pytest
+uv run --frozen --extra dev pytest -q
 ~~~
 
 The dashboard command and agent-security assessment endpoints remain under
@@ -151,6 +165,6 @@ active development.
 
 ## License
 
-AgentShield is released under the MIT License. See [LICENSE](LICENSE) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices and
-attribution.
+AgentShield is released under the MIT License (`Copyright (c) 2026 Mohit Rawat`).
+See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for
+third-party notices and attribution for PyRIT records and the MiniLM model.

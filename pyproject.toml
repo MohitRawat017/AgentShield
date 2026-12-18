@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
-authors = [{ name = "Mohit Rawat", email = "rawatmohit17906@gmail.com" }]
+authors = [{ name = "Mohit Rawat" }]
 keywords = ["llm", "security", "ai-agents", "owasp", "red-team"]
 classifiers = [
     "Development Status :: 4 - Beta",

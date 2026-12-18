@@ -29,6 +29,19 @@ def _install_fake_uvicorn(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return fake_uvicorn.run
 
 
+def test_offline_demo_is_repeatable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _forbid_subprocess(monkeypatch)
+    for _ in range(2):
+        assert _invoke(monkeypatch, "demo") == 0
+        output = capsys.readouterr().out
+        assert "Rejected an empty message" in output
+        assert output.count("<img") == 1
+        assert output.count("<strong>ready</strong>") == 2
+        assert "blocked the next" in output
+
+
 def test_default_invocation_shows_help(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -63,7 +76,7 @@ def test_api_starts_uvicorn_with_defaults(
     assert out == ""
     uvicorn_run.assert_called_once_with(
         "agentshield.api.main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8000,
         reload=False,
     )
