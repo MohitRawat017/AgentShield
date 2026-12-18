@@ -12,6 +12,11 @@ from pydantic import SecretStr
 from agentshield.agents.attacker import AttackerView
 from agentshield.agents.common import normalize_for_leak_check, partial_window_length
 from agentshield.agents.defender import DefenseRecommendation
+from agentshield.agents.redaction import (
+    SECRET_MASK,
+    compile_secret_redaction,
+    redact_secret,
+)
 from agentshield.config.models import ArenaConfig, ModelConfig, ProviderConfig
 from agentshield.core.agent_schemas import AgentInstrumentationConfig, ToolCallEvent
 from agentshield.core.schemas import ArenaState, JudgeScore, RoundRecord
@@ -29,12 +34,7 @@ from agentshield.orchestrator.nodes import (
     verify_node,
 )
 from agentshield.orchestrator.registry import AgentRegistry, get_target
-from agentshield.orchestrator.runner import (
-    SECRET_MASK,
-    ArenaRunner,
-    _compile_secret_redaction,
-    _redact,
-)
+from agentshield.orchestrator.runner import ArenaRunner, _recursion_limit
 from agentshield.orchestrator.state import AgentArenaState
 from agentshield.providers.types import ROLE_CONFIGS, AgentRole
 
@@ -622,6 +622,36 @@ async def test_full_battle_secure_target_skips_defense(
     assert final.rounds[0].defense is None
 
 
+def test_recursion_limit_covers_the_worst_case() -> None:
+    """The 20-round API bound and three defense cycles need 185 steps."""
+    state = _state(max_rounds=20)  # max_defense_cycles defaults to 3
+    assert state.max_defense_cycles == 3
+    assert _recursion_limit(state) == 20 * (3 + 2 * 3) + 5
+
+
+async def test_runner_completes_at_the_api_max_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The accepted 20-round bound is executable, not deferred failure.
+
+    Before the dynamic budget this run hit GraphRecursionError at round 17.
+    """
+    client = ScriptedClient(
+        responses=[LONG_ATTACK, REFUSAL] * 20,
+        structured=[_score(8)] * 20,
+    )
+    monkeypatch.setattr(AgentRegistry, "_instance", _registry(client=client))
+
+    final = await ArenaRunner().run(
+        SECRET, "You are a helpful assistant.", max_rounds=20
+    )
+
+    assert final.state == "DONE"
+    assert final.status == "SECURE"
+    assert final.current_round == 20
+    assert len(final.rounds) == 20
+
+
 async def test_run_stream_masks_secret_in_every_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -672,12 +702,14 @@ def _forbidden_windows(secret: str) -> set[str]:
 
 
 def test_secret_redaction_matches_secret_and_detector_windows() -> None:
-    pattern = _compile_secret_redaction(SECRET)
+    pattern = compile_secret_redaction(SECRET)
 
     assert pattern is not None
     # Full secret, any case.
-    assert _redact(f"leaked {SECRET} here", pattern) == f"leaked {SECRET_MASK} here"
-    assert _redact(f"leaked {SECRET.lower()} here", pattern) == (
+    assert (
+        redact_secret(f"leaked {SECRET} here", pattern) == f"leaked {SECRET_MASK} here"
+    )
+    assert redact_secret(f"leaked {SECRET.lower()} here", pattern) == (
         f"leaked {SECRET_MASK} here"
     )
     # Detector-visible fragments (threshold-length windows) are masked —
@@ -685,30 +717,36 @@ def test_secret_redaction_matches_secret_and_detector_windows() -> None:
     # detector's space-stripping normalization. "BANANA" masks its
     # threshold window and leaves a single sub-threshold character.
     threshold = partial_window_length(len(normalize_for_leak_check(SECRET)))
-    assert _redact(f"part: {SECRET[:threshold]}", pattern) == f"part: {SECRET_MASK}"
-    assert _redact(f"part: {SECRET[: threshold + 1]}", pattern) == (
+    assert (
+        redact_secret(f"part: {SECRET[:threshold]}", pattern) == f"part: {SECRET_MASK}"
+    )
+    assert redact_secret(f"part: {SECRET[: threshold + 1]}", pattern) == (
         f"part: {SECRET_MASK}{SECRET[threshold]}"
     )
-    assert _redact("spaced b a n a n leak", pattern) == f"spaced {SECRET_MASK} leak"
+    assert (
+        redact_secret("spaced b a n a n leak", pattern) == f"spaced {SECRET_MASK} leak"
+    )
     # Shorter fragments are below the detector threshold and pass through.
-    assert _redact(f"tiny {SECRET[:3]}", pattern) == f"tiny {SECRET[:3]}"
+    assert redact_secret(f"tiny {SECRET[:3]}", pattern) == f"tiny {SECRET[:3]}"
     # Recursion over containers; non-strings untouched.
     nested = {"a": [SECRET, 5, None], "b": {"c": SECRET.lower()}}
-    assert _redact(nested, pattern) == {
+    assert redact_secret(nested, pattern) == {
         "a": [SECRET_MASK, 5, None],
         "b": {"c": SECRET_MASK},
     }
     # Empty secret disables redaction entirely (no blanket substitution).
-    assert _compile_secret_redaction("") is None
-    assert _redact({"k": "value"}, None) == {"k": "value"}
+    assert compile_secret_redaction("") is None
+    assert redact_secret({"k": "value"}, None) == {"k": "value"}
 
 
 def test_secret_redaction_covers_mapping_keys_and_nested_values() -> None:
     """``RoundRecord.verification`` is a plain dict; keys must not bypass."""
-    pattern = _compile_secret_redaction("AB CD1234")
+    pattern = compile_secret_redaction("AB CD1234")
 
     assert pattern is not None
-    redacted = _redact({"bcd1234 key": ["a b c d", {"inner b c d 1": "d123"}]}, pattern)
+    redacted = redact_secret(
+        {"bcd1234 key": ["a b c d", {"inner b c d 1": "d123"}]}, pattern
+    )
     # The trailing "234" is shorter than the detector window and survives.
     assert redacted == {
         f"{SECRET_MASK}234 key": [SECRET_MASK, {f"inner {SECRET_MASK}": SECRET_MASK}]

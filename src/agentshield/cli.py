@@ -20,6 +20,44 @@ def _report_unavailable(feature: str) -> None:
     console.print("Run 'agentshield --help' for the available commands.")
 
 
+def _demo() -> int:
+    """Run fixed local examples through the same helpers used by the application."""
+    from uuid import uuid4
+
+    from agentshield.core.security import (
+        RATE_LIMIT_REQUESTS,
+        check_rate_limit,
+        sanitize_output,
+        validate_input,
+    )
+
+    console.print("AgentShield • offline security checks", style="bold")
+    try:
+        validate_input("   ")
+    except ValueError:
+        console.print("Input validation     Rejected an empty message")
+    else:
+        console.print("Input validation failed", style="red")
+        return 1
+
+    sample = '<p>Summary: <strong>ready</strong> <img src="preview.png"></p>'
+    cleaned = sanitize_output(sample)
+    console.print("Original HTML       ", sample, markup=False)
+    console.print("Sanitized HTML      ", cleaned, markup=False)
+    if "<img" in cleaned or "<strong>ready</strong>" not in cleaned:
+        return 1
+
+    client = f"offline-demo-{uuid4()}"
+    accepted = all(check_rate_limit(client) for _ in range(RATE_LIMIT_REQUESTS))
+    if not accepted or check_rate_limit(client):
+        console.print("Rate limit check failed", style="red")
+        return 1
+    console.print(
+        f"Rate limit           Allowed {RATE_LIMIT_REQUESTS} requests, then blocked the next"
+    )
+    return 0
+
+
 def main() -> int:
     """Run the CLI and exit cleanly when the user presses Ctrl+C."""
     try:
@@ -37,10 +75,11 @@ def _run() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  agentshield demo               Try local security checks without credentials
   agentshield test               Run the test suite
   agentshield version            Show version information
   agentshield dashboard          Dashboard (not yet migrated)
-  agentshield api                API server (not yet migrated)
+  agentshield api                Start the FastAPI server (default port 8000)
 
 For more information, see the project README.
         """,
@@ -49,14 +88,14 @@ For more information, see the project README.
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["dashboard", "api", "test", "version"],
+        choices=["demo", "dashboard", "api", "test", "version"],
         help="Command to run; shows help when omitted",
     )
 
     parser.add_argument(
         "--host",
-        default="0.0.0.0",  # noqa: S104 - CLI intentionally binds to all interfaces
-        help="Host to bind to (default: 0.0.0.0)",
+        default="127.0.0.1",
+        help="Host to bind to (default: 127.0.0.1)",
     )
 
     parser.add_argument(
@@ -79,6 +118,9 @@ For more information, see the project README.
         parser.print_help()
         return 1
 
+    if args.command == "demo":
+        return _demo()
+
     if args.command == "version":
         try:
             from importlib.metadata import version
@@ -94,8 +136,18 @@ For more information, see the project README.
         return 1
 
     if args.command == "api":
-        _report_unavailable("API server")
-        return 1
+        import uvicorn
+
+        port = args.port if args.port != 8501 else 8000
+        if args.verbose:
+            console.print(f"Starting API server on {args.host}:{port}")
+        uvicorn.run(
+            "agentshield.api.main:app",
+            host=args.host,
+            port=port,
+            reload=args.verbose,
+        )
+        return 0
 
     if args.command == "test":
         import subprocess
