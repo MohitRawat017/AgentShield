@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 
 from pydantic import BaseModel, Field
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TOOL_RATE_LIMIT = 10
 HIGH_RISK_TOOL_RATE_LIMIT = 3
+MAX_TOOL_RATE_LIMIT = 1_000_000
 DEFAULT_MAX_VALUE_SIZE = 1024
 
 OWASP_REMEDIATIONS: dict[AgentShieldDraftRisk, tuple[str, str, str]] = {
@@ -453,54 +455,108 @@ configurations, and additional remediation steps."""
     ) -> tuple[list[ToolAccessControl], list[GuardrailConfig]]:
         known_tools = {control.tool_name for control in tool_controls}
         for tool_control in recommendation.tool_controls:
-            name = str(tool_control.get("tool_name", ""))[:100]
+            if not isinstance(tool_control, dict):
+                continue
+            raw_name = tool_control.get("tool_name")
+            if not isinstance(raw_name, str):
+                continue
+            name = raw_name.strip()[:100]
             if not name or name in known_tools:
                 continue
             try:
-                rate_limit = tool_control.get(
-                    "rate_limit", self.config.default_tool_rate_limit
+                raw_rate_limit = (
+                    tool_control["rate_limit"]
+                    if "rate_limit" in tool_control
+                    else self.config.default_tool_rate_limit
                 )
-                if isinstance(rate_limit, bool) or not isinstance(
-                    rate_limit, (int, float, str)
-                ):
-                    raise TypeError("rate_limit must be numeric")
+                rate_limit = self._parse_rate_limit(raw_rate_limit)
+                raw_approval = (
+                    tool_control["requires_approval"]
+                    if "requires_approval" in tool_control
+                    else False
+                )
+                requires_approval = self._parse_requires_approval(raw_approval)
                 tool_controls.append(
                     ToolAccessControl(
                         tool_name=name,
                         allowed_args=None,
-                        rate_limit=int(rate_limit),
-                        requires_approval=bool(
-                            tool_control.get("requires_approval", False)
-                        ),
+                        rate_limit=rate_limit,
+                        requires_approval=requires_approval,
                     )
                 )
                 known_tools.add(name)
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 logger.warning("Ignoring invalid LLM tool control")
 
         known_guardrails = {guardrail.name for guardrail in guardrails}
         for guardrail in recommendation.guardrail_suggestions:
-            name = str(guardrail.get("name", ""))[:100]
-            pattern = str(guardrail.get("pattern", ""))[:500]
+            if not isinstance(guardrail, dict):
+                continue
+            raw_name = guardrail.get("name")
+            raw_pattern = guardrail.get("pattern")
+            if not isinstance(raw_name, str) or not isinstance(raw_pattern, str):
+                continue
+            name = raw_name.strip()[:100]
+            pattern = raw_pattern[:500]
             if not name or not pattern or name in known_guardrails:
                 continue
+            raw_message = guardrail.get("message", "LLM-suggested guardrail triggered")
+            message = (
+                raw_message
+                if isinstance(raw_message, str)
+                else "LLM-suggested guardrail triggered"
+            )[:500]
             try:
                 guardrails.append(
                     GuardrailConfig(
                         name=name,
                         trigger_pattern=pattern,
                         action=GuardrailAction.LOG,
-                        message=str(
-                            guardrail.get(
-                                "message", "LLM-suggested guardrail triggered"
-                            )
-                        )[:500],
+                        message=message,
                     )
                 )
                 known_guardrails.add(name)
-            except ValueError:
+            except (TypeError, ValueError):
                 logger.warning("Ignoring invalid LLM guardrail")
         return tool_controls, guardrails
+
+    @staticmethod
+    def _parse_rate_limit(value: object) -> int:
+        """Parse a finite integer rate limit within ToolAccessControl bounds."""
+        if isinstance(value, bool):
+            raise TypeError("rate_limit must be numeric")
+        if isinstance(value, int):
+            parsed = value
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("rate_limit must be finite")
+            if not value.is_integer():
+                raise ValueError("rate_limit must be a whole number")
+            parsed = int(value)
+        elif isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError("rate_limit must not be empty")
+            parsed = int(stripped)
+        else:
+            raise TypeError("rate_limit must be numeric")
+
+        if parsed < 1 or parsed > MAX_TOOL_RATE_LIMIT:
+            raise ValueError("rate_limit out of bounds")
+        return parsed
+
+    @staticmethod
+    def _parse_requires_approval(value: object) -> bool:
+        """Parse a boolean or canonical 'true'/'false' string."""
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized == "true":
+                return True
+            if normalized == "false":
+                return False
+        raise ValueError("requires_approval must be a boolean")
 
     @staticmethod
     def _extract_tool_names(details: str) -> list[str]:

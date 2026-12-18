@@ -270,6 +270,21 @@ async def test_invalid_llm_additions_are_ignored_and_taxonomy_stays_draft() -> N
             "tool_controls": [
                 {"tool_name": "", "rate_limit": "not-an-int"},
                 {"tool_name": "bool-limit", "rate_limit": True},
+                {"tool_name": "inf-limit", "rate_limit": float("inf")},
+                {"tool_name": "neg-inf-limit", "rate_limit": float("-inf")},
+                {"tool_name": "nan-limit", "rate_limit": float("nan")},
+                {"tool_name": "str-inf-limit", "rate_limit": "inf"},
+                {"tool_name": "over-max-limit", "rate_limit": 1_000_001},
+                {"tool_name": "zero-limit", "rate_limit": 0},
+                {"tool_name": "fractional-limit", "rate_limit": 5.5},
+                {"tool_name": "null-limit", "rate_limit": None},
+                {
+                    "tool_name": "bad-bool",
+                    "rate_limit": 5,
+                    "requires_approval": "maybe",
+                },
+                {"tool_name": "int-bool", "rate_limit": 5, "requires_approval": 1},
+                {"tool_name": "null-bool", "rate_limit": 5, "requires_approval": None},
             ],
             "guardrail_suggestions": [
                 {
@@ -291,6 +306,44 @@ async def test_invalid_llm_additions_are_ignored_and_taxonomy_stays_draft() -> N
         isinstance(category, AgentShieldDraftRisk)
         for category in plan.owasp_remediations
     )
+
+
+@pytest.mark.asyncio
+async def test_llm_tool_controls_skip_overflow_and_respect_string_false_flag() -> None:
+    client = FakeClient(
+        {
+            "tool_controls": [
+                {"tool_name": "overflow_tool", "rate_limit": 1e309},
+                {
+                    "tool_name": "read_only_lookup",
+                    "rate_limit": "5",
+                    "requires_approval": "false",
+                },
+                {
+                    "tool_name": "sensitive_export",
+                    "rate_limit": 4.0,
+                    "requires_approval": "True",
+                },
+                {
+                    "tool_name": "invalid_flag_tool",
+                    "rate_limit": 5,
+                    "requires_approval": "invalid",
+                },
+            ]
+        }
+    )
+    plan = await AgentDefender(client=client).generate_hardening_async(
+        assessment(finding(AgentShieldDraftRisk.ASI01_EXCESSIVE_AGENCY))
+    )
+
+    controls = {control.tool_name: control for control in plan.tool_controls}
+    assert set(controls) == {"*", "read_only_lookup", "sensitive_export"}
+    assert controls["*"].rate_limit == HIGH_RISK_TOOL_RATE_LIMIT
+    assert controls["read_only_lookup"].rate_limit == 5
+    assert controls["read_only_lookup"].requires_approval is False
+    assert controls["sensitive_export"].rate_limit == 4
+    assert controls["sensitive_export"].requires_approval is True
+    assert AgentShieldDraftRisk.ASI01_EXCESSIVE_AGENCY in plan.owasp_remediations
 
 
 def test_sync_hardening_wrapper_is_absent() -> None:
