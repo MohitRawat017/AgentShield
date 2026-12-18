@@ -81,9 +81,12 @@ export GEMINI_API_KEY="your-gemini-api-key"
 export AGENTSHIELD_API_KEYS="local-dev-key"
 ~~~
 
-See [.env.example](.env.example) and [BACKEND.md](BACKEND.md) for provider and
-API settings. For Vertex AI, install the optional authentication dependency
-with `uv sync --extra vertex` and configure Google Cloud credentials.
+`AGENTSHIELD_API_KEYS` and `AGENTSHIELD_CORS_ORIGINS` take precedence when set;
+when either is unset or blank, AgentShield falls back to legacy
+`RED_COUNCIL_API_KEYS` and `RED_COUNCIL_CORS_ORIGINS`. See
+[.env.example](.env.example) and [BACKEND.md](BACKEND.md) for provider and API
+settings. For Vertex AI, install the optional authentication dependency with
+`uv sync --extra vertex` and configure Google Cloud credentials.
 
 ### Seed the attack knowledge base
 
@@ -140,10 +143,10 @@ curl -N "http://127.0.0.1:8000/runs/$RUN_ID/stream" \
   -H "Authorization: Bearer local-dev-key"
 ~~~
 
-When `AGENTSHIELD_API_KEYS` (and legacy `RED_COUNCIL_API_KEYS`) are unset, the
-API allows anonymous development access. Configure API keys before exposing the
-server beyond a local development environment. Run state is held in process
-memory and is cleared when the server restarts.
+When both `AGENTSHIELD_API_KEYS` and legacy `RED_COUNCIL_API_KEYS` are unset
+or blank, the API allows anonymous development access. Configure API keys
+before exposing the server beyond a local development environment. Run state is
+held in process memory and is cleared when the server restarts.
 
 ## Development
 

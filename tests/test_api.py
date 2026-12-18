@@ -1,6 +1,7 @@
 """Offline tests for the AgentShield FastAPI application."""
 
 import asyncio
+import importlib
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from agentshield.agents.common import normalize_for_leak_check, partial_window_length
+from agentshield.api import main as api_main
 from agentshield.api import models, routes, security
 from agentshield.api.main import app
 from agentshield.api.security import (
@@ -763,3 +765,126 @@ def test_second_post_rate_limited_with_small_window(
     limited = client.post("/runs", json=_start_body())
     assert limited.status_code == 429
     assert limited.json()["detail"] == "Rate limit exceeded. Try again in 60 seconds."
+
+
+def test_parse_api_keys_precedence_and_legacy_fallback() -> None:
+    assert security.parse_api_keys(
+        {
+            "AGENTSHIELD_API_KEYS": "new-a, new-b",
+            "RED_COUNCIL_API_KEYS": "old-key",
+        }
+    ) == frozenset({"new-a", "new-b"})
+    assert security.parse_api_keys(
+        {"RED_COUNCIL_API_KEYS": " old-a , old-b "}
+    ) == frozenset({"old-a", "old-b"})
+    assert security.parse_api_keys(
+        {
+            "AGENTSHIELD_API_KEYS": " , ",
+            "RED_COUNCIL_API_KEYS": "legacy-key",
+        }
+    ) == frozenset({"legacy-key"})
+    assert security.parse_api_keys({}) == frozenset()
+
+
+def test_legacy_api_keys_enable_authentication_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orig_auth = security.AUTH_ENABLED
+    orig_keys = security.VALID_API_KEYS
+    orig_limiter = security._rate_limiter
+    try:
+        monkeypatch.delenv("AGENTSHIELD_API_KEYS", raising=False)
+        monkeypatch.setenv("RED_COUNCIL_API_KEYS", "legacy-secret")
+        importlib.reload(security)
+
+        assert security.AUTH_ENABLED is True
+        assert security.VALID_API_KEYS == frozenset({"legacy-secret"})
+
+        client = TestClient(_protected_app())
+        assert client.get("/protected").status_code == 401
+        assert (
+            client.get(
+                "/protected", headers={"Authorization": "Bearer wrong-key"}
+            ).status_code
+            == 401
+        )
+        ok = client.get("/protected", headers={"Authorization": "Bearer legacy-secret"})
+        assert ok.status_code == 200
+        assert ok.json() == {"user": "legacy-secret"}
+
+        real_client = TestClient(app)
+        some_run = uuid4()
+        assert real_client.get(f"/runs/{some_run}").status_code == 401
+        assert (
+            real_client.get(
+                f"/runs/{some_run}",
+                headers={"Authorization": "Bearer legacy-secret"},
+            ).status_code
+            == 404
+        )
+
+        monkeypatch.setenv("AGENTSHIELD_API_KEYS", "primary-secret")
+        importlib.reload(security)
+
+        assert security.AUTH_ENABLED is True
+        assert (
+            client.get(
+                "/protected", headers={"Authorization": "Bearer legacy-secret"}
+            ).status_code
+            == 401
+        )
+        primary_ok = client.get(
+            "/protected", headers={"Authorization": "Bearer primary-secret"}
+        )
+        assert primary_ok.status_code == 200
+        assert primary_ok.json() == {"user": "primary-secret"}
+    finally:
+        monkeypatch.undo()
+        importlib.reload(security)
+        security.AUTH_ENABLED = orig_auth
+        security.VALID_API_KEYS = orig_keys
+        security._rate_limiter = orig_limiter
+
+
+def test_parse_cors_origins_precedence_and_legacy_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert api_main.parse_cors_origins(
+        {
+            "AGENTSHIELD_CORS_ORIGINS": "https://app.example.com",
+            "RED_COUNCIL_CORS_ORIGINS": "https://legacy.example.com",
+        }
+    ) == ["https://app.example.com"]
+    assert api_main.parse_cors_origins(
+        {
+            "AGENTSHIELD_CORS_ORIGINS": "",
+            "RED_COUNCIL_CORS_ORIGINS": "https://legacy.example.com, http://localhost:4000",
+        }
+    ) == ["https://legacy.example.com", "http://localhost:4000"]
+    assert api_main.parse_cors_origins({}) == list(api_main.DEFAULT_CORS_ORIGINS)
+
+    orig_origins = api_main.CORS_ORIGINS
+    orig_app = api_main.app
+    try:
+        monkeypatch.delenv("AGENTSHIELD_CORS_ORIGINS", raising=False)
+        monkeypatch.setenv("RED_COUNCIL_CORS_ORIGINS", "https://legacy.example.com")
+        importlib.reload(api_main)
+
+        assert api_main.CORS_ORIGINS == ["https://legacy.example.com"]
+        preflight = TestClient(api_main.app).options(
+            "/health",
+            headers={
+                "Origin": "https://legacy.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert preflight.status_code == 200
+        assert (
+            preflight.headers["access-control-allow-origin"]
+            == "https://legacy.example.com"
+        )
+    finally:
+        monkeypatch.undo()
+        importlib.reload(api_main)
+        api_main.CORS_ORIGINS = orig_origins
+        api_main.app = orig_app

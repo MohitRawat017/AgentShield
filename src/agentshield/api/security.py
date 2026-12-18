@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
@@ -13,10 +13,43 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-_API_KEYS_RAW = os.getenv("AGENTSHIELD_API_KEYS", "")
-VALID_API_KEYS: frozenset[str] = frozenset(
-    k.strip() for k in _API_KEYS_RAW.split(",") if k.strip()
-)
+API_KEYS_ENV_VAR = "AGENTSHIELD_API_KEYS"
+LEGACY_API_KEYS_ENV_VAR = "RED_COUNCIL_API_KEYS"
+
+
+def parse_csv_env_with_legacy(
+    primary: str,
+    legacy: str,
+    environ: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Parse comma-separated values from ``primary``, falling back to ``legacy``.
+
+    Precedence: ``primary`` wins whenever it contains at least one non-empty
+    item; when ``primary`` is unset or blank, ``legacy`` is consulted instead.
+    """
+    values = os.environ if environ is None else environ
+    for env_name in (primary, legacy):
+        raw = values.get(env_name, "")
+        items = [item.strip() for item in raw.split(",") if item.strip()]
+        if items:
+            return items
+    return []
+
+
+def parse_api_keys(environ: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Load configured API keys with ``AGENTSHIELD_API_KEYS`` precedence.
+
+    Falls back to ``RED_COUNCIL_API_KEYS`` when ``AGENTSHIELD_API_KEYS`` is
+    unset or blank.
+    """
+    return frozenset(
+        parse_csv_env_with_legacy(
+            API_KEYS_ENV_VAR, LEGACY_API_KEYS_ENV_VAR, environ=environ
+        )
+    )
+
+
+VALID_API_KEYS: frozenset[str] = parse_api_keys()
 
 # Empty key list enables permissive dev mode.
 AUTH_ENABLED = len(VALID_API_KEYS) > 0
@@ -110,9 +143,10 @@ async def verify_bearer_token(
 ) -> str:
     """API key authentication via Bearer token.
 
-    Validates tokens against ``AGENTSHIELD_API_KEYS`` when configured;
-    otherwise runs in permissive dev mode and returns ``"anonymous"`` when
-    no token is supplied.
+    Validates tokens against ``AGENTSHIELD_API_KEYS`` (or legacy
+    ``RED_COUNCIL_API_KEYS`` when ``AGENTSHIELD_API_KEYS`` is unset or blank);
+    otherwise runs in permissive dev mode and returns ``"anonymous"`` when no
+    token is supplied.
     """
     if not AUTH_ENABLED:
         if credentials and credentials.credentials:
