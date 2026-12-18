@@ -1,4 +1,4 @@
-# src/knowledge/seed_data.py
+"""Standard adversarial attack corpus."""
 
 from agentshield.core.schemas import AttackType, Technique
 from agentshield.knowledge.taxonomy import AttackArtifact

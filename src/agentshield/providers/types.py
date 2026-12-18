@@ -33,8 +33,8 @@ class RoleConfig(BaseModel):
     system_instruction: str | None = None
 
 
-# Google safety settings are intentionally configurable by role. The model
-# provider remains responsible for enforcing the upstream provider's limits.
+# Google safety settings are intentionally configurable by role; the model
+# provider still enforces its own platform limits.
 PERMISSIVE_SAFETY_SETTINGS: dict[str, str] = {
     "HARM_CATEGORY_HATE_SPEECH": "BLOCK_NONE",
     "HARM_CATEGORY_DANGEROUS_CONTENT": "BLOCK_NONE",
@@ -60,8 +60,8 @@ def _env_max_output_tokens(role: AgentRole) -> int:
     return int(value)
 
 
-# Compatibility settings for consumers migrated in later phases. New code
-# should prefer an explicit ArenaConfig rather than mutating this global map.
+# Compatibility settings map for legacy consumers. New code should prefer an
+# explicit ArenaConfig rather than mutating this global map.
 ROLE_CONFIGS: dict[AgentRole, RoleConfig] = {
     role: RoleConfig(
         role=role,

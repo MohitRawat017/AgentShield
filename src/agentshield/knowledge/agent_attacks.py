@@ -52,9 +52,7 @@ class AgentAttackTemplate(AttackArtifact):
     @model_validator(mode="after")
     def validate_taxonomy_version(self) -> AgentAttackTemplate:
         if self.taxonomy_version is not TaxonomyVersion.AGENTSHIELD_DRAFT_2025:
-            raise ValueError(
-                "agent attack templates in this phase require the 2025 draft taxonomy"
-            )
+            raise ValueError("agent attack templates require the 2025 draft taxonomy")
         if any(
             risk.taxonomy_version is not self.taxonomy_version
             for risk in self.target_owasp

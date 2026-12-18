@@ -54,14 +54,14 @@ def test_default_invocation_shows_help(
     assert "streamlit" not in out.lower()
 
 
-def test_dashboard_reports_pending_migration(
+def test_dashboard_reports_unavailable(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _forbid_subprocess(monkeypatch)
     code = _invoke(monkeypatch, "dashboard")
     out = capsys.readouterr().out
     assert code == 1
-    assert "dashboard has not been migrated" in out
+    assert "dashboard is not available" in out
     assert "--help" in out
 
 
@@ -107,7 +107,7 @@ def test_server_options_still_parse(
     )
     out = capsys.readouterr().out
     assert code == 1
-    assert "dashboard has not been migrated" in out
+    assert "dashboard is not available" in out
 
 
 def test_version_reports_version(

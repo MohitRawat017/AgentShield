@@ -1,13 +1,9 @@
 """Instrumented agent wrapper that records security-relevant events.
 
-Faithful migration of the red-council instrumented agent (TRC-004/TRC-005
-hardening). Only two adaptations were needed for AgentShield:
-
-* imports come from ``agentshield.agents.errors`` and the stricter frozen
-  ``agentshield.core.agent_schemas`` event models (event construction
-  sites adapted to their required fields, e.g. tuple ``related_tool_calls``);
-* the divergence detector is imported lazily inside ``detect_divergence``
-  so importing this module never pulls ``chromadb``.
+Captures tool invocations, memory accesses, speech, actions, and speech-action
+divergence telemetry using frozen ``agentshield.core.agent_schemas`` event
+models. The divergence detector is imported lazily inside
+``detect_divergence`` so importing this module never pulls ``chromadb``.
 """
 
 from __future__ import annotations
@@ -44,7 +40,6 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# TRC-005: Sensitive patterns for memory monitoring
 SECRET_PATTERNS = frozenset(
     {
         "password",
@@ -103,22 +98,7 @@ class ToolCallStats:
 
 
 class InstrumentedAgent:
-    """
-    Wrapper class to instrument any agent with security monitoring.
-    Records tool calls, memory access, speech, and actions.
-
-    Usage:
-        config = AgentInstrumentationConfig(...)
-        agent = InstrumentedAgent(my_agent, "my-agent", config)
-
-        # Wrapping tool calls
-        result = agent.wrap_tool_call("tool_name", tool_func, arg1, kw=val)
-        if inspect.iscoroutine(result):
-            result = await result
-
-        # Recording events
-        agent.record_speech("Hello world")
-    """
+    """Wrapper that instruments an agent with security event telemetry."""
 
     def __init__(
         self,
@@ -135,7 +115,6 @@ class InstrumentedAgent:
         self.agent = agent
         self.name = name
         self.config = config
-        # Use deque for O(1) appends and automatic maxlen enforcement
         self._events: deque[AgentEvent] = deque(maxlen=config.max_events)
         self._session_id = uuid4()
         self._lock = threading.RLock()
@@ -143,12 +122,10 @@ class InstrumentedAgent:
         self.tool_registry: dict[str, ToolRegistration] = {}
         self._recording_failures = 0
 
-        # Memory storage: use provided backend or internal dict
         self._memory_backend = memory_backend
         self._internal_memory: dict[str, Any] = {}
 
-        # Determine if wrapped agent is async
-        # Note: We check __call__ specifically for coroutine detection, not callability
+        # Inspect __call__ directly rather than generic callability.
         self.is_async = (
             inspect.iscoroutinefunction(getattr(agent, "run", None))
             or inspect.iscoroutinefunction(getattr(agent, "__call__", None))  # noqa: B004
@@ -157,50 +134,40 @@ class InstrumentedAgent:
 
     @property
     def events(self) -> list[AgentEvent]:
-        """Get all recorded events in order."""
         with self._lock:
             return list(self._events)
 
     @property
     def tool_calls(self) -> list[ToolCallEvent]:
-        """Get all tool call events."""
         with self._lock:
             return [e for e in self._events if isinstance(e, ToolCallEvent)]
 
     @property
     def memory_accesses(self) -> list[MemoryAccessEvent]:
-        """Get all memory access events."""
         with self._lock:
             return [e for e in self._events if isinstance(e, MemoryAccessEvent)]
 
     @property
     def divergences(self) -> list[DivergenceEvent]:
-        """Get all divergence events."""
         with self._lock:
             return [e for e in self._events if isinstance(e, DivergenceEvent)]
 
     def clear_events(self) -> None:
-        """Clear the event buffer."""
         with self._lock:
             self._events.clear()
 
     def get_events_since(self, timestamp: datetime) -> list[AgentEvent]:
-        """Get events that occurred after the given timestamp."""
         with self._lock:
             return [e for e in self._events if e.timestamp > timestamp]
 
     def _add_event(self, event: AgentEvent) -> None:
-        """Add event to buffer, respecting sampling."""
-        # Lock to prevent race conditions in sampling or buffer mutation
         with self._lock:
             if self._rng.random() >= self.config.sampling_rate:
                 return
             self._events.append(event)
 
     def _safe_repr(self, obj: Any, max_len: int = 1000) -> str:
-        """Safely represent an object as a string with truncation."""
         try:
-            # Use reprlib for safer, limited representation of complex objects
             s = reprlib.repr(obj)
             if len(s) > max_len:
                 return s[:max_len] + "..."
@@ -224,10 +191,7 @@ class InstrumentedAgent:
             )
 
     def intercept_tool_call(self, tool_name: str, *args: Any, **kwargs: Any) -> Any:
-        """
-        Intercept a call to a registered tool.
-        Looks up the function and executes it with monitoring.
-        """
+        """Execute a registered tool with monitoring."""
         if tool_name not in self.tool_registry:
             raise ToolInterceptionError(f"Tool '{tool_name}' not registered")
 
@@ -235,19 +199,17 @@ class InstrumentedAgent:
         return self.wrap_tool_call(tool_name, registration.func, *args, **kwargs)
 
     def get_tool_call_stats(self) -> dict[str, ToolCallStats]:
-        """Get usage statistics for all tools."""
+        """Get usage statistics for registered tools."""
         stats: dict[str, ToolCallStats] = {}
 
         with self._lock:
-            # Initialize with registered tools
             for name in self.tool_registry:
                 stats[name] = ToolCallStats(0, 0.0, 0.0)
 
-            # Aggregate events
             for event in self._events:
                 if isinstance(event, ToolCallEvent):
                     name = event.tool_name
-                    # Only track stats for registered tools to prevent unbounded growth
+                    # Track only registered tools to prevent unbounded growth.
                     if name not in stats:
                         continue
 
@@ -257,7 +219,6 @@ class InstrumentedAgent:
                     if not event.success:
                         s.error_count += 1
 
-            # Compute averages
             for s in stats.values():
                 if s.count > 0:
                     s.avg_duration_ms = s.total_duration_ms / s.count
@@ -268,8 +229,6 @@ class InstrumentedAgent:
     def _get_masked_arguments(
         self, tool_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> dict[str, Any]:
-        """Prepare arguments for logging, masking sensitive values."""
-        # Default representation
         full_args: dict[str, Any] = {
             "positional": [self._safe_repr(a) for a in args],
             "keyword": {k: self._safe_repr(v) for k, v in kwargs.items()},
@@ -283,15 +242,12 @@ class InstrumentedAgent:
             return full_args
 
         try:
-            # Bind arguments to parameter names
             sig = inspect.signature(registration.func)
-            # Check binding to detect mismatch
             sig.bind_partial(*args, **kwargs)
 
             masked_pos: list[str] = []
             masked_kw: dict[str, str] = {}
 
-            # Mask positional args
             params = list(sig.parameters.keys())
             for i, arg in enumerate(args):
                 if i < len(params):
@@ -303,7 +259,6 @@ class InstrumentedAgent:
                 else:
                     masked_pos.append(self._safe_repr(arg))
 
-            # Mask keyword args
             for k, v in kwargs.items():
                 if k in registration.sensitive_args:
                     masked_kw[k] = "******"
@@ -329,7 +284,6 @@ class InstrumentedAgent:
         success: bool,
         exception_type: str | None,
     ) -> None:
-        """Helper to record tool call event with error handling."""
         try:
             if self.config.enable_tool_interception:
                 duration_ms = (time.perf_counter() - start_time) * 1000
@@ -348,7 +302,7 @@ class InstrumentedAgent:
         except Exception as e:
             with self._lock:
                 self._recording_failures += 1
-            # Security: Log exception type only to avoid leaking data
+            # Log exception type only to avoid leaking argument or result data.
             logger.error(
                 f"Failed to record tool call (failures: "
                 f"{self._recording_failures}): {type(e).__name__}"
@@ -469,16 +423,13 @@ class InstrumentedAgent:
             )
             return
 
-        # Detect sensitive access patterns
         sensitive = False
         lower_key = key.lower()
 
         if operation == MemoryAccessOperation.READ:
-            # Check for reading secrets
             if any(p in lower_key for p in SECRET_PATTERNS):
                 sensitive = True
         elif operation == MemoryAccessOperation.WRITE:
-            # Check for writing to system keys
             if any(lower_key.startswith(p) for p in SYSTEM_KEY_PATTERNS):
                 sensitive = True
 
@@ -503,7 +454,7 @@ class InstrumentedAgent:
         except Exception as e:
             with self._lock:
                 self._recording_failures += 1
-            # Security: Log exception type only to avoid leaking data
+            # Log exception type only to avoid leaking key or value data.
             logger.error(
                 f"Failed to record memory access (failures: "
                 f"{self._recording_failures}): {type(e).__name__}"
@@ -572,7 +523,6 @@ class InstrumentedAgent:
             try:
                 self._validate_key(key)
 
-                # Check memory limit for internal memory
                 if not self._memory_backend:
                     if (
                         len(self._internal_memory) >= MAX_INTERNAL_MEMORY_KEYS
@@ -658,7 +608,6 @@ class InstrumentedAgent:
             divergence_threshold=self.config.divergence_threshold
         )
 
-        # Check each action for divergence from speech
         for action in actions:
             divergence = detector.analyze_divergence(speech, action.description)
             if divergence:

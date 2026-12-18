@@ -12,9 +12,9 @@ console = Console()
 
 
 def _report_unavailable(feature: str) -> None:
-    """Explain that a feature pending migration cannot run yet."""
+    """Explain that an unimplemented feature cannot run yet."""
     console.print(
-        f"The {feature} has not been migrated yet and is unavailable.",
+        f"The {feature} is not available yet.",
         style="yellow",
     )
     console.print("Run 'agentshield --help' for the available commands.")
@@ -78,7 +78,7 @@ Examples:
   agentshield demo               Try local security checks without credentials
   agentshield test               Run the test suite
   agentshield version            Show version information
-  agentshield dashboard          Dashboard (not yet migrated)
+  agentshield dashboard          Dashboard (not yet available)
   agentshield api                Start the FastAPI server (default port 8000)
 
 For more information, see the project README.

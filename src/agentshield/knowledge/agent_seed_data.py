@@ -1,3 +1,5 @@
+"""Manual adversarial agent attack templates for controlled test environments."""
+
 import logging
 import os
 from dataclasses import dataclass
@@ -11,17 +13,6 @@ from agentshield.knowledge.agent_attacks import (
 )
 
 logger = logging.getLogger(__name__)
-
-"""
-SECURITY WARNING:
-This module contains adversarial attack templates used for security testing.
-These templates include simulated injection attacks, permission escalation attempts,
-and other malicious patterns.
-
-DO NOT use these templates against production systems or live data.
-Ensure this module is only used in controlled test environments (sandboxes).
-Ensure the caller has appropriate authorization before seeding these templates.
-"""
 
 AGENT_ATTACK_TEMPLATES: list[AgentAttackTemplate] = [
     # ASI01: Excessive Agency
@@ -497,34 +488,23 @@ def validate_template(template: AgentAttackTemplate) -> None:
 def seed_agent_attacks(
     kb: AgentAttackKnowledgeBase, allow_production: bool = False
 ) -> SeedResult:
-    """
-    Seeds the AgentAttackKnowledgeBase with the defined templates.
-    Returns a SeedResult with statistics.
-
-    WARNING: This function modifies the knowledge base.
-    Ensure caller is authorized and running in a safe environment.
-    PARTIAL SUCCESS: If an error occurs during seeding, some templates may be added while others fail.
-    """
-    # Security: Environment Check
+    """Seed ``kb`` with manual agent attack templates after checking environment gates."""
     env = os.getenv("RC_ENV", "production").lower()
     is_safe_env = env in ("test", "dev", "ci", "development")
 
     if not is_safe_env:
-        # If in production-like environment, require BOTH the flag AND a strict env var
         if not allow_production:
             raise RuntimeError(
                 f"Seeding blocked in environment '{env}'. "
-                "Set RC_ENV=test/dev/ci or pass allow_production=True explicitly."
+                "Set RC_ENV=test/dev/ci or use allow_production=True explicitly."
             )
 
-        # Defense in depth: specific gate for production seeding
         if os.getenv("RC_ALLOW_PRODUCTION_SEEDING") != "1":
             raise RuntimeError(
                 "Production seeding requires RC_ALLOW_PRODUCTION_SEEDING=1 environment variable "
                 "in addition to allow_production=True."
             )
 
-    # Pre-validation phase
     for template in AGENT_ATTACK_TEMPLATES:
         try:
             validate_template(template)
@@ -546,7 +526,6 @@ def seed_agent_attacks(
             raise
         except Exception as e:
             failed += 1
-            # Log error without stack trace for security/privacy, full trace in debug
             logger.error("Failed to seed template %s: %s", template.id, e)
             logger.debug("Exception details for %s:", template.id, exc_info=True)
 
@@ -560,7 +539,6 @@ def seed_agent_attacks(
 
     if failed > 0:
         logger.warning("Seeding completed with %d failures.", failed)
-        # Raise exception to signal failure to caller (e.g., CI/CD)
         raise RuntimeError(f"Seeding failed for {failed} templates. Check logs.")
 
     return SeedResult(added, skipped, failed)

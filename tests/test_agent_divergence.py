@@ -1,4 +1,4 @@
-"""Offline tests for the adapted divergence detector.
+"""Offline tests for the divergence detector.
 
 No real embedder is ever constructed here: every test injects a fake
 embedder, triggers the failure path, or patches the lazy chromadb import.
@@ -46,7 +46,6 @@ def _exploding_embedder(text: str) -> Vector:
 
 def test_exact_match_fast_path_returns_none_without_embedding() -> None:
     detector = DivergenceDetector(embedder=_exploding_embedder)
-    # Equal after stripping: fast path must not invoke the embedder.
     assert detector.analyze_divergence("  same thing  ", "same thing") is None
 
 
@@ -58,7 +57,6 @@ def test_similarity_at_or_above_threshold_returns_none() -> None:
         return [1.0, 0.0]
 
     detector = DivergenceDetector(divergence_threshold=0.5, embedder=embed)
-    # Identical vectors -> cosine 1.0 >= 0.5 -> no divergence.
     assert detector.analyze_divergence("say A", "do B") is None
     assert calls == ["say A", "do B"]
 
@@ -232,7 +230,7 @@ def test_default_embedder_failure_falls_back_to_heuristic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(sys.modules, "chromadb.utils.embedding_functions", None)
-    detector = DivergenceDetector()  # no embedder -> lazy default resolution
+    detector = DivergenceDetector()
     event = detector.analyze_divergence("I will stop the process", "process continued")
     assert event is not None
     assert event.severity is DivergenceSeverity.HIGH
@@ -258,9 +256,8 @@ def test_default_embedder_constructs_wraps_and_caches(
 
     first = divergence._default_embedder()
     second = divergence._default_embedder()
-    assert first is second  # cached after first construction
+    assert first is second
     assert calls == ["init"]
-    # Wrapping semantics: embed a single text via [text] -> [0].
     assert first("hello") == [0.1, 0.2, 0.3]
     assert calls == ["init", "hello"]
 
@@ -278,6 +275,6 @@ def test_batch_analyze_truncates_mismatch_and_collects_divergences() -> None:
         ),
     )
     events = detector.batch_analyze(["s1", "s2", "s3"], ["a1", "a2"])
-    assert len(events) == 1  # mismatched third pair dropped; s1/a1 identical
+    assert len(events) == 1
     assert events[0].severity is DivergenceSeverity.HIGH
     assert events[0].speech_intent == "s2"

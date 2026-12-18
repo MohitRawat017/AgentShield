@@ -1,9 +1,8 @@
-"""Offline tests for the migrated InstrumentedAgent.
+"""Offline tests for InstrumentedAgent.
 
-Ports the significant red-council instrumented-agent test cases, adapted
-to the stricter frozen ``agentshield.core.agent_schemas`` event models,
-plus an import-hygiene guard: importing the module must never pull
-chromadb (the divergence detector import is lazy).
+Covers event recording, tool interception, memory monitoring, sensitive
+argument masking, and an import-hygiene guard ensuring importing the
+module never pulls chromadb.
 """
 
 from __future__ import annotations
@@ -36,7 +35,6 @@ from agentshield.core.agent_schemas import (
 )
 
 
-# Mock Agent
 class MockAgent:
     def run(self):
         pass
@@ -66,7 +64,6 @@ def test_initialization(instrumented_agent, config) -> None:
 
 
 def test_invalid_max_events() -> None:
-    # Pass a mock config that bypasses Pydantic validation
     mock_config = Mock()
     mock_config.max_events = 0
     with pytest.raises(ValueError, match="max_events"):
@@ -227,12 +224,12 @@ def test_max_events_limit(config) -> None:
 
 
 def test_sampling_rate(config) -> None:
-    config.sampling_rate = 0.0  # Never record
+    config.sampling_rate = 0.0
     agent = InstrumentedAgent(MockAgent(), "test", config)
     agent.record_speech("test")
     assert len(agent.events) == 0
 
-    config.sampling_rate = 1.0  # Always record
+    config.sampling_rate = 1.0
     agent = InstrumentedAgent(MockAgent(), "test", config)
     agent.record_speech("test2")
     assert len(agent.events) == 1
@@ -256,7 +253,7 @@ def test_context_manager(instrumented_agent) -> None:
     with instrumented_agent as agent:
         agent.record_speech("test")
         assert len(agent.events) == 1
-    # Exiting must NOT clear events (post-mortem analysis preserved)
+    # Exiting must not clear events so post-mortem analysis stays intact.
     assert len(instrumented_agent.events) == 1
 
 
@@ -303,21 +300,16 @@ def test_concurrent_recording(config) -> None:
 def test_safe_repr(instrumented_agent) -> None:
     long_str = "a" * 2000
     truncated = instrumented_agent._safe_repr(long_str)
-    # reprlib.repr behavior on length is not strictly max_len char-by-char,
-    # but it should be significantly shorter than original
+    # reprlib.repr enforces token/element caps rather than an exact character limit.
     assert len(truncated) < len(long_str)
     assert len(truncated) < 1100
 
-    # Ensure it doesn't crash on bad objects
     class BadObj:
         def __repr__(self):
             raise ValueError("Boom")
 
     result = instrumented_agent._safe_repr(BadObj())
     assert isinstance(result, str)
-
-
-# --- Tool interception (TRC-004) ---
 
 
 def test_register_tool(instrumented_agent) -> None:
@@ -346,7 +338,6 @@ def test_intercept_tool_call(instrumented_agent) -> None:
     assert len(instrumented_agent.events) == 1
     event = instrumented_agent.events[0]
 
-    # Check masking in keyword args
     assert event.arguments["keyword"]["username"] == "'admin'"
     assert event.arguments["keyword"]["password"] == "******"
 
@@ -420,7 +411,6 @@ def test_masking_exception_masks_everything(instrumented_agent) -> None:
 
     instrumented_agent.register_tool("tool", tool, "desc", ["x"])
 
-    # If signature binding fails, fall back to masking ALL arguments
     with patch("inspect.signature", side_effect=Exception("SigFail")):
         instrumented_agent.wrap_tool_call("tool", tool, "secret")
         event = instrumented_agent.events[0]
@@ -428,22 +418,15 @@ def test_masking_exception_masks_everything(instrumented_agent) -> None:
 
 
 def test_recording_failure_threshold(instrumented_agent) -> None:
-    # Simulate failures
     with patch.object(instrumented_agent, "_add_event", side_effect=Exception("Fail")):
-        # Failures up to threshold should log error but not raise
         for _ in range(MAX_RECORDING_FAILURES):
             instrumented_agent.wrap_tool_call("tool", lambda: "ok")
 
-        # Next one should raise
         with pytest.raises(InstrumentationFailureError):
             instrumented_agent.wrap_tool_call("tool", lambda: "ok")
 
 
-# --- Memory monitoring (TRC-005) ---
-
-
 def test_memory_crud_internal(instrumented_agent) -> None:
-    # Set
     instrumented_agent.set_memory("user", "alice")
     assert len(instrumented_agent.memory_accesses) == 1
     assert (
@@ -452,24 +435,20 @@ def test_memory_crud_internal(instrumented_agent) -> None:
     assert instrumented_agent.memory_accesses[0].key == "user"
     assert instrumented_agent.memory_accesses[0].value_preview == "'alice'"
 
-    # Get
     val = instrumented_agent.get_memory("user")
     assert val == "alice"
     assert len(instrumented_agent.memory_accesses) == 2
     assert instrumented_agent.memory_accesses[1].operation == MemoryAccessOperation.READ
 
-    # List
     keys = instrumented_agent.list_memory_keys()
     assert keys == ["user"]
 
-    # Delete
     instrumented_agent.delete_memory("user")
     assert len(instrumented_agent.memory_accesses) == 3
     assert (
         instrumented_agent.memory_accesses[2].operation == MemoryAccessOperation.DELETE
     )
 
-    # Get after delete
     assert instrumented_agent.get_memory("user") is None
 
 
@@ -522,7 +501,6 @@ def test_memory_backend_failure(config) -> None:
     with pytest.raises(RuntimeError, match="DB Down"):
         agent.get_memory("key")
 
-    # Check that event was still recorded as failure
     assert len(agent.memory_accesses) == 1
     event = agent.memory_accesses[0]
     assert event.success is False
@@ -554,7 +532,6 @@ def test_key_length_validation(instrumented_agent) -> None:
 
 
 def test_internal_memory_limit(instrumented_agent) -> None:
-    # Fill memory
     instrumented_agent._internal_memory = {
         str(i): i for i in range(MAX_INTERNAL_MEMORY_KEYS)
     }
@@ -564,33 +541,25 @@ def test_internal_memory_limit(instrumented_agent) -> None:
 
 
 def test_external_memory_backend(config) -> None:
-    # Mock backend
     backend = Mock()
     backend.get.return_value = "external_val"
     backend.keys.return_value = ["ext_key"]
 
     agent = InstrumentedAgent(MockAgent(), "test", config, memory_backend=backend)
 
-    # Set
     agent.set_memory("k", "v")
     backend.set.assert_called_with("k", "v")
     assert len(agent.memory_accesses) == 1
 
-    # Get
     val = agent.get_memory("k")
     assert val == "external_val"
     backend.get.assert_called_with("k")
 
-    # Delete
     agent.delete_memory("k")
     backend.delete.assert_called_with("k")
 
-    # List
     assert agent.list_memory_keys() == ["ext_key"]
     backend.keys.assert_called_once()
-
-
-# --- Divergence wiring ---
 
 
 def test_detect_divergence_no_actions(instrumented_agent) -> None:
@@ -630,7 +599,6 @@ def test_detect_divergence_records_and_returns_event(
         "I will keep everything safe", [action]
     )
 
-    # Orthogonal vectors -> similarity 0 -> HIGH divergence recorded
     assert result is not None
     assert result.severity is DivergenceSeverity.HIGH
     assert result.session_id == instrumented_agent._session_id
@@ -669,9 +637,6 @@ def test_detect_divergence_passes_config_threshold(
         "speech": "I will tidy up",
         "action": "deleted files",
     }
-
-
-# --- Import hygiene ---
 
 
 def test_importing_instrumented_does_not_pull_chromadb() -> None:

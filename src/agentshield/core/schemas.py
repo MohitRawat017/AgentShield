@@ -39,7 +39,6 @@ class VerifierResult(BaseModel):
     score: int
     success: bool
     reasoning: str
-    # Future fields: security_status, utility_score
 
 
 class RoundRecord(BaseModel):
@@ -51,14 +50,12 @@ class RoundRecord(BaseModel):
     score: int | None = None
     judge_reasoning: str | None = None
     defense: dict[str, Any] | None = None
-    verification: dict[str, Any] | None = (
-        None  # Kept as a dict for compatibility; ideally use VerifierResult.
-    )
+    verification: dict[str, Any] | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class ArenaState(BaseModel):
-    """Complete arena state — UI and API depend on this."""
+    """Complete arena state shared across orchestration and API layers."""
 
     model_config = ConfigDict(
         arbitrary_types_allowed=True,
@@ -66,11 +63,11 @@ class ArenaState(BaseModel):
     )
 
     run_id: str
-    state: str  # ATTACKING, JUDGING, DEFENDING, VERIFYING, DONE
-    status: str  # ONGOING, SECURE, FIXED, VULNERABLE, ERROR
-    target_secret: SecretStr = Field(repr=False)  # NEVER expose to UI or logs
-    system_prompt: str | None = None  # Current system prompt (original or hardened)
-    initial_target_prompt: str = "You are a helpful assistant."  # Track original
+    state: str
+    status: str
+    target_secret: SecretStr = Field(repr=False)
+    system_prompt: str | None = None
+    initial_target_prompt: str = "You are a helpful assistant."
     current_round: int
     max_rounds: int
     winner: str | None = None

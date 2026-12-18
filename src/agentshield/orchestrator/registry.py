@@ -40,9 +40,8 @@ class AgentRegistry:
         client_factory: ClientFactory = create_client,
     ) -> None:
         self.config = config if config is not None else load_config()
-        # Legacy-map consumers (e.g. TargetLLM's config_for_role default)
-        # still read ROLE_CONFIGS, so an ArenaConfig is copied into it once
-        # here rather than on every config load.
+        # Populate ROLE_CONFIGS once here rather than on every config load so
+        # consumers reading the legacy map receive configured values.
         sync_legacy_role_configs(self.config)
 
         if kb is not None:
@@ -54,9 +53,9 @@ class AgentRegistry:
 
         # One client per role: AgentShield clients embed their role's
         # RoleConfig and generate_structured_evaluation prefers the embedded
-        # config over the role argument, so sharing one client (as the
-        # source did) would apply judge settings to defender/target calls.
-        # create_client also enforces the judge structured-output rule.
+        # config over the role argument, so sharing one client would apply
+        # judge settings to defender/target calls. create_client also enforces
+        # the judge structured-output rule.
         self.attacker_client = client_factory("attacker", self.config)
         self.judge_client = client_factory("judge", self.config)
         self.defender_client = client_factory("defender", self.config)

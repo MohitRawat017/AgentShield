@@ -1,5 +1,3 @@
-# src/agentshield/api/routes.py — migrated from src/api/routes.py (Phase 7)
-
 """Run lifecycle endpoints: start runs, poll status, stream SSE events."""
 
 from __future__ import annotations
@@ -27,24 +25,18 @@ from agentshield.orchestrator.runner import ArenaRunner
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/runs", tags=["runs"])
 
-# Re-exported name used by agentshield.api.main (mirrors the source's
-# ``from src.api.routes import router as runs_router``).
 runs_router = router
 
-# Global state (source parity: plain module globals, no locks)
 _runs: dict[UUID, dict[str, Any]] = {}
 _run_queues: dict[UUID, asyncio.Queue[dict[str, Any]]] = {}
-# Runs with one active SSE subscriber. The API deliberately enforces a
-# single active stream per run: the shared queue delivers each event to
-# exactly one reader, so concurrent subscribers would split events
-# nondeterministically (decision 0007).
+# One active subscriber per run: a shared queue delivers each event to one reader.
 _run_streams: set[UUID] = set()
 
 
 def sanitize_event(event: Any) -> Any:
     """Recursively remove sensitive fields like ``target_secret``.
 
-    Defense in depth (decision 0006) on top of the runner's own redaction:
+    Defense in depth on top of the runner's own redaction:
     ``ArenaRunner.run_stream`` already yields JSON-safe events with the
     secret masked/redacted in values; this pass strips the ``target_secret``
     key entirely in case a smuggled or future event shape re-introduces it.
@@ -58,7 +50,6 @@ def sanitize_event(event: Any) -> Any:
 
 def _get_or_create_queue(run_id: UUID) -> asyncio.Queue[dict[str, Any]]:
     if run_id not in _run_queues:
-        # HIGH-002: Bounded queue to prevent memory exhaustion
         _run_queues[run_id] = asyncio.Queue(maxsize=100)
     return _run_queues[run_id]
 
@@ -91,8 +82,7 @@ def _verify_run_ownership(run_id: UUID, owner: str) -> dict[str, Any]:
 
     run_data = _runs[run_id]
     if run_data.get("owner") != owner:
-        # Return 404 to avoid leaking existence of other users' runs
-        # SEC-existence-masking: same status/detail as a missing run.
+        # Match missing-run 404 to avoid leaking other users' run IDs.
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
 
     return run_data
@@ -114,24 +104,17 @@ async def _execute_run(
 
     try:
         runner = ArenaRunner()
-        # Use run_stream to get events
         async for event in runner.run_stream(
             secret=secret, system_prompt=system_prompt, max_rounds=max_rounds
         ):
-            # MED-002: Sanitize event before enqueuing (defense in depth on
-            # top of the runner's own redaction — see sanitize_event).
             safe_event = sanitize_event(event)
-
-            # Update global state for polling
             _runs[run_id]["result"] = safe_event
-
-            # Enqueue event for SSE
             _enqueue(
                 queue,
                 {
                     "type": "event",
                     "run_id": str(run_id),
-                    "data": safe_event,  # arena event (dict)
+                    "data": safe_event,
                 },
             )
 
@@ -151,20 +134,15 @@ async def _execute_run(
 
     except Exception as e:
         _runs[run_id]["status"] = RunStatus.FAILED
-        # Reuse the runner's detector-consistent redaction: a plain exact
-        # str.replace would leak lowercase, spaced, or partial-window forms
-        # of the secret that exception text can carry (decision 0007).
+        # Reuse detector-consistent redaction so normalized secret variants in
+        # exception messages are also masked.
         error_msg = redact_secret(str(e), compile_secret_redaction(secret))
         _runs[run_id]["error"] = error_msg
         _enqueue(queue, {"type": "error", "run_id": str(run_id), "error": error_msg})
 
     finally:
-        # Terminal lifecycle cleanup (decision 0007): the queue lives as
-        # long as the run. Removing it when a *client* disconnects (the
-        # source behavior) would strand the background producer on the old
-        # queue and hand reconnects an empty one. Subscribers that are
-        # still draining keep their object references; late connectors get
-        # an immediate synthetic terminal frame from the run record.
+        # Remove the queue at run termination rather than on client disconnect
+        # so active producers are never stranded and reconnects keep draining.
         _run_queues.pop(run_id, None)
         _run_streams.discard(run_id)
 
@@ -176,13 +154,9 @@ async def start_run(
     _: None = Depends(rate_limit_dependency),
     user_id: str = Depends(verify_bearer_token),
 ) -> StartRunResponse:
-    """Start a new arena run.
-
-    Runs are scoped to the authenticated user.
-    """
+    """Start a new arena run scoped to the authenticated user."""
     run_id = uuid4()
 
-    # Initialize run state with owner for access control
     _runs[run_id] = {
         "run_id": run_id,
         "owner": user_id,
@@ -191,7 +165,6 @@ async def start_run(
         "error": None,
     }
 
-    # Pre-create queue to capture early events
     _get_or_create_queue(run_id)
 
     background_tasks.add_task(
@@ -227,23 +200,15 @@ async def stream_run(
 ) -> StreamingResponse:
     """Stream run events (SSE). Only accessible by the run owner.
 
-    Lifecycle (decision 0007): one active subscriber per run — a second
-    concurrent stream gets 409. Disconnecting frees the slot and leaves the
-    run's queue registered, so a reconnect resumes on the same bounded
-    queue. The backlog is best-effort: while nobody reads, the oldest
-    frames are dropped so the producer never blocks; a reconnect sees the
-    newest frames, including the terminal one. Queues are removed only when
-    the background run terminates; connectors arriving after that receive
-    an immediate synthetic terminal frame instead of an empty queue. There
-    is no full event replay.
+    One active subscriber per run is permitted (a second stream receives 409).
+    Disconnecting frees the subscriber slot while leaving the bounded queue
+    active until run completion; late connectors to finished runs receive an
+    immediate synthetic terminal frame.
     """
     run_data = _verify_run_ownership(run_id, user_id)
 
     if run_data.get("status") in (RunStatus.COMPLETED, RunStatus.FAILED):
-        # Late connector to a finished run: the queue was removed at run
-        # termination; answering from the run record avoids waiting on an
-        # empty queue until the 30-minute cap.
-
+        # Answer directly from the run record once the queue has been cleaned up.
         async def finished() -> AsyncIterator[str]:
             frame = _terminal_frame(run_id, run_data)
             yield f"data: {json.dumps(frame, default=str)}\n\n"
@@ -256,45 +221,37 @@ async def stream_run(
     _run_streams.add(run_id)
     queue = _get_or_create_queue(run_id)
     start_time = asyncio.get_running_loop().time()
-    MAX_DURATION = 1800  # MED-004: 30 minute max duration
+    MAX_DURATION = 1800
 
     async def event_generator() -> AsyncIterator[str]:
         try:
             while True:
-                # Check disconnect
                 if await request.is_disconnected():
                     logger.info(f"Client disconnected from {run_id}")
                     break
 
-                # Check timeout
                 if asyncio.get_running_loop().time() - start_time > MAX_DURATION:
                     timeout_event = {"type": "timeout", "run_id": str(run_id)}
                     yield f"data: {json.dumps(timeout_event)}\n\n"
                     break
 
                 try:
-                    # Wait for event
                     event = await asyncio.wait_for(queue.get(), timeout=5.0)
 
                     if event is None:
                         break
 
-                    # Format SSE (data-only frames, no event names)
                     yield f"data: {json.dumps(event, default=str)}\n\n"
 
                     if event.get("type") in ("complete", "error"):
                         break
 
-                except TimeoutError:  # asyncio.TimeoutError alias (py311+)
-                    # Keep-alive
+                except TimeoutError:
                     yield ": keepalive\n\n"
                     continue
 
         finally:
-            # Free the subscriber slot only. The queue stays registered for
-            # reconnects until the background run terminates (see
-            # _execute_run); the source popped it here, which stranded
-            # active runs' producers.
+            # Free the subscriber slot only; _execute_run owns queue cleanup.
             _run_streams.discard(run_id)
 
     return _sse_response(event_generator())
@@ -307,6 +264,6 @@ def _sse_response(generator: AsyncIterator[str]) -> StreamingResponse:
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",  # HIGH-003: Headers from spec
+            "X-Accel-Buffering": "no",
         },
     )

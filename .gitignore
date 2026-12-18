@@ -137,3 +137,5 @@ frontend/dist/
 .claude/
 .aider*
 AGENTS.md
+handover.md
+opencode.jsonc

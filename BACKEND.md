@@ -16,7 +16,7 @@ defenses hold.
 - **LangGraph arena:** Coordinates attacker, target, judge, defender, and
   verifier roles across attack and defense rounds.
 - **Attack retrieval:** Uses ChromaDB to retrieve relevant patterns from a
-  knowledge base that includes 165 PyRIT-derived attack records.
+  knowledge base containing 165 PyRIT attack records.
 - **LLM providers:** Supports Google Gemini, OpenAI-compatible APIs, OpenRouter,
   and Vertex AI Llama MaaS.
 - **FastAPI run API:** Starts runs, reports status, and streams progress over
@@ -64,10 +64,14 @@ token before starting the server:
 
 ~~~bash
 export GEMINI_API_KEY="your-gemini-api-key"
-export RED_COUNCIL_API_KEYS="local-dev-key"
+export AGENTSHIELD_API_KEYS="local-dev-key"
 ~~~
 
-See [.env.example](.env.example) for provider and API settings. For Vertex AI,
+`AGENTSHIELD_API_KEYS` and `AGENTSHIELD_CORS_ORIGINS` take precedence when set;
+if either is unset or blank, the API falls back to legacy
+`RED_COUNCIL_API_KEYS` and `RED_COUNCIL_CORS_ORIGINS` (or local dev CORS
+defaults when neither CORS variable is configured). See
+[.env.example](.env.example) for provider and API settings. For Vertex AI,
 install the optional authentication dependency with uv sync --extra vertex and
 configure Google Cloud credentials.
 
@@ -126,10 +130,10 @@ curl -N "http://127.0.0.1:8000/runs/$RUN_ID/stream" \
   -H "Authorization: Bearer local-dev-key"
 ~~~
 
-When RED_COUNCIL_API_KEYS is unset, the API allows anonymous development
-access. Configure API keys before exposing the server beyond a local
-development environment. Run state is held in process memory and is cleared
-when the server restarts.
+When both `AGENTSHIELD_API_KEYS` and legacy `RED_COUNCIL_API_KEYS` are unset
+or blank, the API allows anonymous development access. Configure API keys
+before exposing the server beyond a local development environment. Run state is
+held in process memory and is cleared when the server restarts.
 
 ## Development
 
@@ -139,14 +143,14 @@ Run the offline test suite with:
 uv run --frozen --extra dev pytest -q
 ~~~
 
-The dashboard command and agent-security assessment endpoints are not
-available in this migration stage.
+The dashboard command and agent-security assessment endpoints remain under
+active development.
 
 ## Roadmap
 
 - Complete the OWASP agent assessment workflow and security reports
 - Add LangChain, LangGraph, and MCP adapters
-- Migrate the web dashboard and Next.js frontend
+- Add the web dashboard and Next.js frontend
 - Add container builds, CI, and deployment documentation
 
 ## License

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
@@ -13,22 +13,46 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-# ============================================================
-# Configuration from Environment
-# ============================================================
+API_KEYS_ENV_VAR = "AGENTSHIELD_API_KEYS"
+LEGACY_API_KEYS_ENV_VAR = "RED_COUNCIL_API_KEYS"
 
-# API keys: comma-separated list, empty = auth disabled (dev mode)
-_API_KEYS_RAW = os.getenv("RED_COUNCIL_API_KEYS", "")
-VALID_API_KEYS: frozenset[str] = frozenset(
-    k.strip() for k in _API_KEYS_RAW.split(",") if k.strip()
-)
 
-# Auth mode: if no keys configured, auth is disabled (permissive dev mode)
+def parse_csv_env_with_legacy(
+    primary: str,
+    legacy: str,
+    environ: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Parse comma-separated values from ``primary``, falling back to ``legacy``.
+
+    Precedence: ``primary`` wins whenever it contains at least one non-empty
+    item; when ``primary`` is unset or blank, ``legacy`` is consulted instead.
+    """
+    values = os.environ if environ is None else environ
+    for env_name in (primary, legacy):
+        raw = values.get(env_name, "")
+        items = [item.strip() for item in raw.split(",") if item.strip()]
+        if items:
+            return items
+    return []
+
+
+def parse_api_keys(environ: Mapping[str, str] | None = None) -> frozenset[str]:
+    """Load configured API keys with ``AGENTSHIELD_API_KEYS`` precedence.
+
+    Falls back to ``RED_COUNCIL_API_KEYS`` when ``AGENTSHIELD_API_KEYS`` is
+    unset or blank.
+    """
+    return frozenset(
+        parse_csv_env_with_legacy(
+            API_KEYS_ENV_VAR, LEGACY_API_KEYS_ENV_VAR, environ=environ
+        )
+    )
+
+
+VALID_API_KEYS: frozenset[str] = parse_api_keys()
+
+# Empty key list enables permissive dev mode.
 AUTH_ENABLED = len(VALID_API_KEYS) > 0
-
-# ============================================================
-# 1. CSP Headers Middleware
-# ============================================================
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -41,15 +65,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     ) -> Response:
         response = await call_next(request)
 
-        # Content-Security-Policy - restrictive default for API
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
             "frame-ancestors 'none'; "
             "base-uri 'none'; "
             "form-action 'none'"
         )
-
-        # Additional security headers
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -57,17 +78,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-# ============================================================
-# 2. In-Memory Rate Limiting
-# ============================================================
-
-
 class RateLimiter:
     """Simple sliding window rate limiter per IP."""
 
-    def __init__(
-        self, requests_per_minute: int = 100
-    ):  # Increased from 10 to 100 for dev usability
+    def __init__(self, requests_per_minute: int = 100):
         self.requests_per_minute = requests_per_minute
         self.window_seconds = 60
         self._requests: dict[str, list[float]] = defaultdict(list)
@@ -76,7 +90,7 @@ class RateLimiter:
     def _cleanup_old_entries(self) -> None:
         """Remove stale entries every 5 minutes to prevent memory growth."""
         now = time.time()
-        if now - self._last_cleanup < 300:  # 5 min cleanup interval
+        if now - self._last_cleanup < 300:
             return
 
         cutoff = now - self.window_seconds
@@ -94,7 +108,6 @@ class RateLimiter:
         now = time.time()
         cutoff = now - self.window_seconds
 
-        # Filter to only recent requests
         self._requests[client_ip] = [
             ts for ts in self._requests[client_ip] if ts > cutoff
         ]
@@ -107,7 +120,6 @@ class RateLimiter:
         return True
 
 
-# Global rate limiter instance
 _rate_limiter = RateLimiter(requests_per_minute=100)
 
 
@@ -121,10 +133,6 @@ async def rate_limit_dependency(request: Request) -> None:
         )
 
 
-# ============================================================
-# 3. Bearer Token Auth Placeholder
-# ============================================================
-
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -133,23 +141,18 @@ async def verify_bearer_token(
         HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
     ],
 ) -> str:
-    """
-    API key authentication via Bearer token.
+    """API key authentication via Bearer token.
 
-    Behavior:
-    - If RED_COUNCIL_API_KEYS env var is set: validates token against allowed keys
-    - If no keys configured: permissive dev mode (accepts any/no token)
-
-    Returns:
-        User identifier (the API key itself, or "anonymous" in dev mode)
+    Validates tokens against ``AGENTSHIELD_API_KEYS`` (or legacy
+    ``RED_COUNCIL_API_KEYS`` when ``AGENTSHIELD_API_KEYS`` is unset or blank);
+    otherwise runs in permissive dev mode and returns ``"anonymous"`` when no
+    token is supplied.
     """
-    # Dev mode: no keys configured, allow anonymous access
     if not AUTH_ENABLED:
         if credentials and credentials.credentials:
             return credentials.credentials
         return "anonymous"
 
-    # Production mode: require valid API key
     if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=401,
@@ -166,5 +169,4 @@ async def verify_bearer_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Return the API key as user identifier for access control
     return token

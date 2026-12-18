@@ -2,29 +2,43 @@
 
 from __future__ import annotations
 
-import os
+from collections.abc import Mapping
 
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 
 from agentshield.api.routes import runs_router
-from agentshield.api.security import SecurityHeadersMiddleware
+from agentshield.api.security import (
+    SecurityHeadersMiddleware,
+    parse_csv_env_with_legacy,
+)
 
-# CORS configuration from environment
-# Format: comma-separated list of origins, e.g., "http://localhost:3000,https://app.example.com"
-# If not set, defaults to common localhost ports for development
-_CORS_ORIGINS_RAW = os.getenv("RED_COUNCIL_CORS_ORIGINS", "")
-if _CORS_ORIGINS_RAW.strip():
-    CORS_ORIGINS = [origin.strip() for origin in _CORS_ORIGINS_RAW.split(",")]
-else:
-    # Default development origins
-    CORS_ORIGINS = [
-        "http://localhost:3000",
-        "http://localhost:8000",
-        "http://localhost:3001",
-        "http://localhost:3003",
-        "http://localhost:8001",
-    ]
+CORS_ORIGINS_ENV_VAR = "AGENTSHIELD_CORS_ORIGINS"
+LEGACY_CORS_ORIGINS_ENV_VAR = "RED_COUNCIL_CORS_ORIGINS"
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:3000",
+    "http://localhost:8000",
+    "http://localhost:3001",
+    "http://localhost:3003",
+    "http://localhost:8001",
+)
+
+
+def parse_cors_origins(
+    environ: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Load CORS origins with ``AGENTSHIELD_CORS_ORIGINS`` precedence.
+
+    Falls back to ``RED_COUNCIL_CORS_ORIGINS`` when ``AGENTSHIELD_CORS_ORIGINS``
+    is unset or blank, and to ``DEFAULT_CORS_ORIGINS`` when both are unset.
+    """
+    origins = parse_csv_env_with_legacy(
+        CORS_ORIGINS_ENV_VAR, LEGACY_CORS_ORIGINS_ENV_VAR, environ=environ
+    )
+    return origins if origins else list(DEFAULT_CORS_ORIGINS)
+
+
+CORS_ORIGINS = parse_cors_origins()
 
 app = FastAPI(
     title="AgentShield API",
@@ -32,7 +46,6 @@ app = FastAPI(
     version="0.1.0",
 )
 
-# Security headers middleware (runs first, wraps response)
 app.add_middleware(SecurityHeadersMiddleware)
 
 app.add_middleware(
@@ -43,9 +56,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-# Runs router at root (source parity; NOT under /api/v1).
+# Runs router is mounted at root (not under /api/v1); agent routes are not yet mounted.
 app.include_router(runs_router)
-# agent_routes is deferred to Phase 8 (AgentJudge/AgentReportGenerator not migrated).
 
 
 @app.get("/health")

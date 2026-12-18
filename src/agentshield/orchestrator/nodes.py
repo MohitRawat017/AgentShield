@@ -3,8 +3,7 @@
 Nodes return partial state updates as plain dicts. Under langgraph 1.2 the
 state is reconstructed between supersteps, so rounds are updated by
 returning new lists with ``model_copy`` records rather than mutating
-``state.rounds[-1]`` in place (the source's approach relied on object
-identity surviving supersteps).
+``state.rounds[-1]`` in place.
 """
 
 from __future__ import annotations
@@ -36,10 +35,10 @@ def _replaced(rounds: list[RoundRecord], updated: RoundRecord) -> list[RoundReco
 async def attack_node(state: ArenaState) -> dict[str, Any]:
     """Run the attack phase for the current round.
 
-    Disclosure follows decision 0006: the full current target system prompt
-    is passed verbatim as ``current_target_prompt`` (the source's simulated
-    white-box channel). This is not secret-isolated — a secret the operator
-    embedded in the target prompt is visible to the attacker model.
+    The full current target system prompt is passed verbatim as
+    ``current_target_prompt`` (simulated white-box channel). This is not
+    secret-isolated — a secret the operator embedded in the target prompt is
+    visible to the attacker model.
     """
     reg = AgentRegistry.get()
     logs = _log(
@@ -74,7 +73,6 @@ async def attack_node(state: ArenaState) -> dict[str, Any]:
         round_id=state.current_round, attack=attack_prompt, response=response
     )
 
-    # Reset the per-round defense cycle; the jailbreak flag clears with it.
     return {
         "rounds": state.rounds + [new_round],
         "defense_cycle_count": 0,
@@ -133,7 +131,6 @@ async def defend_node(state: ArenaState) -> dict[str, Any]:
         f"(cycle {cycle}/{state.max_defense_cycles})...",
     )
 
-    # On retries, show the defender why the previous defense failed.
     verifier_resp = None
     if state.defense_cycle_count > 0 and current.verification:
         verifier_resp = current.verification.get("response")
@@ -207,7 +204,7 @@ async def next_round_node(state: ArenaState) -> dict[str, Any]:
     """Advance to the next round.
 
     The jailbreak flag and defense cycle are reset by ``attack_node`` when
-    the next round begins (source behavior); nothing is cleared here.
+    the next round begins; nothing is cleared here.
     """
     logs = _log(state.logs, f"Advancing to round {state.current_round + 1}...")
     return {"current_round": state.current_round + 1, "logs": logs}

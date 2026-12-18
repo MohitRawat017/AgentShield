@@ -90,7 +90,4 @@ class DefenderAgent:
             return False
         if len(prompt) > 2000:
             return False
-        # Dangerous patterns check
-        if "<script" in prompt.lower():
-            return False
-        return True
+        return "<script" not in prompt.lower()

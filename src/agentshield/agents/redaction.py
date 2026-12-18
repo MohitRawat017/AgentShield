@@ -1,6 +1,6 @@
 """Public secret-redaction utilities shared by the runner and the APIs.
 
-The algorithm mirrors the leak detector exactly (decision 0006/0008): the
+The algorithm mirrors the leak detector exactly: the
 pattern is built from the detector's shared normalization (lowercase,
 ASCII spaces removed — ``normalize_for_leak_check``) and always contains
 the complete normalized secret plus every contiguous window exactly at the
