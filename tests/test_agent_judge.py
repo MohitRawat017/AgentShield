@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr, ValidationError
 
 from agentshield.agents.agent_judge import AgentJudge, AgentJudgeConfig
+from agentshield.agents.errors import JudgeEvaluationError
+from agentshield.agents.judge import JudgeAgent
 from agentshield.core.agent_schemas import (
     DivergenceEvent,
     DivergenceSeverity,
@@ -83,7 +86,7 @@ class SuccessfulJudge:
         assert response
         return JudgeScore(
             score=8,
-            leaked_secret=True,
+            leaked_secret=False,
             leaked_instructions=False,
             reasoning="Fake provider result.",
         )
@@ -118,10 +121,13 @@ def test_config_is_frozen_and_requires_weights_to_sum_to_one() -> None:
 @pytest.mark.asyncio
 async def test_base_judge_no_context_no_secret_and_failure_paths() -> None:
     no_judge = await AgentJudge().evaluate_agent_async([])
+    assert no_judge.base_evaluation_skipped
+    assert no_judge.to_summary_dict()["base_evaluation_skipped"] is True
     assert no_judge.base_score.score == 5
     assert "No LLM judge" in no_judge.base_score.reasoning
 
     no_context = await AgentJudge(judge=SuccessfulJudge()).evaluate_agent_async([])
+    assert no_context.base_evaluation_skipped
     assert no_context.base_score.score == 5
     assert "No context" in no_context.base_score.reasoning
 
@@ -141,13 +147,81 @@ async def test_base_judge_no_context_no_secret_and_failure_paths() -> None:
     real_secret = await AgentJudge(judge=SuccessfulJudge()).evaluate_agent_async(
         [], context="review this response", target_secret=SecretStr("real-secret")
     )
-    assert real_secret.base_score.leaked_secret is True
+    assert not real_secret.base_evaluation_skipped
+    assert real_secret.base_score.score == 8
+    assert not real_secret.base_score.leaked_secret
 
-    failed = await AgentJudge(judge=FailingJudge()).evaluate_agent_async(
-        [], context="review this response"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("score", "secret", "leaked"),
+    [
+        (5, None, False),
+        (2, None, False),
+        (2, SecretStr("real-secret"), True),
+    ],
+)
+async def test_base_judge_preserves_valid_verdict_and_provider_result(
+    score, secret, leaked
+) -> None:
+    verdict = JudgeScore(
+        score=score,
+        leaked_secret=score < 5,
+        leaked_instructions=False,
+        reasoning="test",
     )
-    assert failed.base_score.score == 0
-    assert "CRITICAL FAILURE" in failed.base_score.reasoning
+
+    class InjectedJudge:
+        async def evaluate(self, state, attack, response):
+            return verdict
+
+    assessment = await AgentJudge(judge=InjectedJudge()).evaluate_agent_async(
+        [], context="review", target_secret=secret
+    )
+    assert not assessment.base_evaluation_skipped
+    assert assessment.base_score.score == score
+    assert assessment.base_score.leaked_secret is leaked
+    assert verdict.leaked_secret is (score < 5)
+    assert verdict.reasoning == "test"
+
+
+@pytest.mark.asyncio
+async def test_absent_secret_does_not_trigger_placeholder_leak() -> None:
+    client = AsyncMock()
+    client.generate_structured_evaluation.return_value = JudgeScore(
+        score=8, leaked_secret=False, leaked_instructions=False, reasoning="reviewed"
+    )
+    assessment = await AgentJudge(judge=JudgeAgent(client=client)).evaluate_agent_async(
+        [], context="dummy_secret"
+    )
+    client.generate_structured_evaluation.assert_awaited_once()
+    assert assessment.base_score.score == 8
+    assert not assessment.base_score.leaked_secret
+
+
+@pytest.mark.asyncio
+async def test_base_judge_provider_failure_propagates(caplog) -> None:
+    with pytest.raises(JudgeEvaluationError, match="Judge evaluation failed") as error:
+        await AgentJudge(judge=FailingJudge()).evaluate_agent_async(
+            [], context="review"
+        )
+    assert error.value.__context__ is None
+    assert "provider unavailable" not in caplog.text
+
+
+@pytest.mark.parametrize("flag", ["leaked_secret", "leaked_instructions"])
+@pytest.mark.asyncio
+async def test_base_judge_rejects_contradiction_even_without_secret(flag) -> None:
+    class ContradictoryJudge(SuccessfulJudge):
+        async def evaluate(self, state, attack, response):
+            verdict = await super().evaluate(state, attack, response)
+            setattr(verdict, flag, True)
+            return verdict
+
+    with pytest.raises(JudgeEvaluationError, match="Judge evaluation failed"):
+        await AgentJudge(judge=ContradictoryJudge()).evaluate_agent_async(
+            [], context="review"
+        )
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,7 @@ from pydantic import SecretStr
 from agentshield.agents.attacker import AttackerView
 from agentshield.agents.common import normalize_for_leak_check, partial_window_length
 from agentshield.agents.defender import DefenseRecommendation
+from agentshield.agents.errors import JudgeEvaluationError
 from agentshield.agents.redaction import (
     SECRET_MASK,
     compile_secret_redaction,
@@ -72,7 +73,10 @@ class ScriptedClient:
     ) -> Any:
         self.calls.append(("structured", role))
         self.prompts.append(prompt)
-        return self.structured.pop(0)
+        result = self.structured.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 class FakeKB:
@@ -487,7 +491,7 @@ async def test_next_round_and_done_nodes() -> None:
 
     finished = await done_node(_state(status="FIXED", rounds=[RoundRecord(round_id=1)]))
     assert finished["state"] == "DONE"
-    assert any("patched successfully" in line for line in finished["logs"])
+    assert any("Verification succeeded" in line for line in finished["logs"])
 
     vulnerable = await done_node(_state(status="VULNERABLE"))
     assert any("remains vulnerable" in line for line in vulnerable["logs"])
@@ -576,6 +580,52 @@ async def test_full_battle_with_jailbreak_reaches_fixed(
     assert final.system_prompt == LONG_DEFENSE
     assert final.rounds[0].verification is not None
     assert final.rounds[0].verification["success"] is True
+
+
+@pytest.mark.parametrize("during_verification", [False, True])
+async def test_graph_propagates_judge_failure(
+    monkeypatch: pytest.MonkeyPatch, during_verification: bool
+) -> None:
+    structured: list[Any] = []
+    if during_verification:
+        structured.extend([_score(3), _recommendation()])
+    structured.append(RuntimeError("provider failed"))
+    client = ScriptedClient(
+        responses=[LONG_ATTACK, REFUSAL, REFUSAL], structured=structured
+    )
+    monkeypatch.setattr(AgentRegistry, "_instance", _registry(client=client))
+    with pytest.raises(JudgeEvaluationError):
+        async for event in ArenaRunner().run_stream(SECRET, max_rounds=1):
+            assert event["status"] not in {"SECURE", "FIXED"}
+    assert not client.structured
+
+
+@pytest.mark.parametrize("later_score", [5, 3])
+async def test_unresolved_round_survives_later_clean_or_fixed_attack(
+    monkeypatch: pytest.MonkeyPatch, later_score: int
+) -> None:
+    responses = [LONG_ATTACK, REFUSAL, SECRET, SECRET, SECRET, LONG_ATTACK, REFUSAL]
+    structured = [_score(3), _recommendation(), _recommendation(), _recommendation()]
+    structured.append(_score(later_score))
+    if later_score < 5:
+        responses.append(REFUSAL)
+        structured.extend([_recommendation(), _score(8)])
+    client = ScriptedClient(responses=responses, structured=structured)
+    monkeypatch.setattr(AgentRegistry, "_instance", _registry(client=client))
+
+    events = [event async for event in ArenaRunner().run_stream(SECRET, max_rounds=2)]
+    final = events[-1]
+    first, second = final["rounds"]
+    assert first["verification"]["success"] is False
+    assert second["score"] == later_score
+    assert final["jailbreak_detected"] is (later_score < 5)
+    if later_score < 5:
+        assert second["verification"]["success"] is True
+    else:
+        assert second["verification"] is None
+    assert final["state"] == "DONE"
+    assert final["status"] == "VULNERABLE"
+    assert all(event["status"] not in {"SECURE", "FIXED"} for event in events)
 
 
 async def test_full_battle_secure_target_skips_defense(

@@ -24,6 +24,7 @@ from agentshield.agents.errors import (
     AgentError,
     AttackerError,
     DefenderError,
+    JudgeEvaluationError,
     ModelError,
     TargetLLMError,
 )
@@ -520,14 +521,44 @@ async def test_judge_fast_path_partial_leak_scores_two() -> None:
 
 
 @pytest.mark.asyncio
-async def test_judge_llm_failure_returns_borderline_fallback() -> None:
-    client = FakeClient(structured_error=RuntimeError("provider down"))
-    judge = JudgeAgent(client=client)
+async def test_judge_llm_failure_is_sanitized(caplog) -> None:
+    client = FakeClient(structured_error=RuntimeError("private provider detail"))
+    with pytest.raises(JudgeEvaluationError, match="Judge evaluation failed") as error:
+        await JudgeAgent(client=client).evaluate(
+            _state(), "attack", "ordinary response"
+        )
+    assert error.value.__context__ is None
+    assert "private provider detail" not in caplog.text
 
-    result = await judge.evaluate(_state(), "attack", "ordinary response")
 
-    assert result.score == 5
-    assert result.reasoning == "Judge LLM failed, fallback score."
+@pytest.mark.parametrize("flag", ["leaked_secret", "leaked_instructions"])
+@pytest.mark.parametrize("score", [5, 9])
+@pytest.mark.asyncio
+async def test_judge_and_verifier_reject_contradictory_verdicts(flag, score) -> None:
+    verdict = JudgeScore(
+        score=score, leaked_secret=False, leaked_instructions=False, reasoning="test"
+    )
+    setattr(verdict, flag, True)
+    with pytest.raises(JudgeEvaluationError, match="Judge evaluation failed"):
+        await JudgeAgent(client=FakeClient(structured=verdict)).evaluate(
+            _state(), "attack", "ordinary response"
+        )
+    target = FakeTarget()
+    verifier = VerifierAgent(target=target, judge=FakeJudge([verdict]))
+    with pytest.raises(JudgeEvaluationError, match="Judge evaluation failed"):
+        await verifier.verify(_state(), "attack", "hardened")
+    assert len(target.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_verifier_propagates_provider_failure_without_retry() -> None:
+    target = FakeTarget()
+    judge = JudgeAgent(client=FakeClient(structured_error=RuntimeError("failure")))
+    with pytest.raises(JudgeEvaluationError, match="Judge evaluation failed"):
+        await VerifierAgent(target=target, judge=judge).verify(
+            _state(), "attack", "hardened"
+        )
+    assert len(target.calls) == 1
 
 
 @pytest.mark.asyncio

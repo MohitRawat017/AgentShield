@@ -5,6 +5,7 @@ __all__ = [
     "AttackerError",
     "DefenderError",
     "InstrumentationFailureError",
+    "JudgeEvaluationError",
     "ModelError",
     "TargetLLMError",
     "ToolInterceptionError",
@@ -25,6 +26,13 @@ class ModelError(AttackerError):
 
 class DefenderError(AgentError):
     """Errors in Defender agent."""
+
+
+class JudgeEvaluationError(AgentError):
+    """The judge failed to produce a consistent verdict."""
+
+    def __init__(self) -> None:
+        super().__init__("Judge evaluation failed.")
 
 
 class TargetLLMError(AgentError):

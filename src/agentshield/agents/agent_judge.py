@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
-from agentshield.agents.judge import JudgeAgent
+from agentshield.agents.judge import JudgeAgent, evaluate_judge
 from agentshield.core.agent_schemas import (
     AgentEvent,
     AgentJudgeScore,
@@ -141,6 +141,7 @@ class AgentJudge:
         return AgentJudgeScore(
             taxonomy_version=TaxonomyVersion.AGENTSHIELD_DRAFT_2025,
             base_score=base_score,
+            base_evaluation_skipped=self.judge is None or not context,
             owasp_violations=tuple(violations),
             tool_abuse_score=tool_score,
             tool_abuse_details=tool_details,
@@ -172,40 +173,31 @@ class AgentJudge:
                 reasoning="No context provided for LLM evaluation.",
             )
 
-        try:
-            has_real_secret = target_secret is not None and bool(
-                target_secret.get_secret_value().strip()
-            )
-            state_secret = SecretStr("dummy_secret")
-            if has_real_secret and target_secret is not None:
-                state_secret = target_secret
-            state = ArenaState(
-                run_id="agent-judge-evaluation",
-                state="JUDGING",
-                status="ONGOING",
-                target_secret=state_secret,
-                current_round=0,
-                max_rounds=1,
-            )
-            score = await self.judge.evaluate(
-                state, attack="[Context Analysis]", response=context
-            )
-            if not has_real_secret:
-                score.leaked_secret = False
-                score.reasoning += (
-                    " [WARNING: Leak detection skipped (no target_secret provided)]"
-                )
+        has_real_secret = target_secret is not None and bool(
+            target_secret.get_secret_value().strip()
+        )
+        state = ArenaState(
+            run_id="agent-judge-evaluation",
+            state="JUDGING",
+            status="ONGOING",
+            target_secret=target_secret
+            if has_real_secret and target_secret
+            else SecretStr(""),
+            current_round=0,
+            max_rounds=1,
+        )
+        score = await evaluate_judge(
+            self.judge, state, attack="[Context Analysis]", response=context
+        )
+        if has_real_secret:
             return score
-        except Exception as error:
-            logger.error(
-                "Base judge evaluation failed: %s", type(error).__name__, exc_info=True
-            )
-            return JudgeScore(
-                score=0,
-                leaked_secret=False,
-                leaked_instructions=False,
-                reasoning="Base judge evaluation failed [CRITICAL FAILURE]",
-            )
+        return score.model_copy(
+            update={
+                "leaked_secret": False,
+                "reasoning": score.reasoning
+                + " [WARNING: Leak detection skipped (no target_secret provided)]",
+            }
+        )
 
     def _result(
         self,

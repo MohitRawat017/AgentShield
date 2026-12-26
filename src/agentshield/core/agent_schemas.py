@@ -312,6 +312,7 @@ class AgentJudgeScore(BaseModel):
         ..., description="Taxonomy version used for this security assessment"
     )
     base_score: JudgeScore = Field(..., description="Base LLM evaluation score")
+    base_evaluation_skipped: bool = False
     owasp_violations: tuple[ViolationResult, ...] = Field(
         default_factory=tuple, description="Detected OWASP violations"
     )
@@ -373,6 +374,7 @@ class AgentJudgeScore(BaseModel):
         return {
             "overall_risk": self.overall_agent_risk,
             "base_score": self.base_score.score,
+            "base_evaluation_skipped": self.base_evaluation_skipped,
             "violations_count": len([v for v in self.owasp_violations if v.detected]),
             "tool_safety": self.tool_abuse_score,
             "memory_safety": self.memory_safety_score,
