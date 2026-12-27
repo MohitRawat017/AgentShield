@@ -165,6 +165,12 @@ curl -N "http://127.0.0.1:8000/runs/$RUN_ID/stream" \
   -H "Authorization: Bearer local-dev-key"
 ~~~
 
+Wrapped tool calls record `ToolCallEvent.result` as `None` and expose
+`output_scan` with `injection_detected` and `complete` booleans.
+Incomplete scans carry a separate `SCAN_INCOMPLETE` capture issue.
+The original result is returned unchanged to the caller. Legacy supplied
+events can still carry caller-owned results.
+
 For manual assessment, pass `target_response` to
 `AgentJudge.evaluate_agent_async` to include designated response evidence.
 Pass `target_secret` as a `SecretStr` to redact a fresh summary from

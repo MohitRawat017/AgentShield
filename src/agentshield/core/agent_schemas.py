@@ -70,6 +70,14 @@ class BaseAgentEvent(BaseModel):
     )
 
 
+class ToolOutputScan(BaseModel):
+    """Bounded classification of the original output before preview truncation."""
+
+    model_config = {"frozen": True, "extra": "forbid", "strict": True}
+    injection_detected: bool
+    complete: bool
+
+
 class ToolCallEvent(BaseAgentEvent):
     """Event representing a tool execution by the agent.
 
@@ -86,6 +94,7 @@ class ToolCallEvent(BaseAgentEvent):
     )
     arguments: dict[str, Any] = Field(..., description="Arguments passed to the tool")
     result: Any | None = Field(None, description="Result returned by the tool")
+    output_scan: ToolOutputScan | None = None
     duration_ms: float = Field(
         ..., ge=0.0, description="Duration of the call in milliseconds"
     )
@@ -262,6 +271,7 @@ class CheckStatus(enum.StrEnum):
 
 
 class CaptureIssue(enum.StrEnum):
+    SCAN_INCOMPLETE = "SCAN_INCOMPLETE"
     SAMPLED = "SAMPLED"
     DROPPED = "DROPPED"
     TRUNCATED = "TRUNCATED"
@@ -332,6 +342,10 @@ class ViolationResult(BaseModel):
     """Result of an OWASP Agentic check."""
 
     model_config = {"frozen": True, "extra": "forbid"}
+    tool_names: tuple[
+        Annotated[str, Field(min_length=1, max_length=MAX_TOOL_NAME_LENGTH)], ...
+    ] = ()
+    tool_names_redacted: bool = False
     taxonomy_version: TaxonomyVersion = Field(
         ..., description="Version that defines owasp_category"
     )
@@ -354,6 +368,11 @@ class ViolationResult(BaseModel):
     check_status: CheckStatus = Field(
         default=CheckStatus.ASSESSED, validate_default=True
     )
+
+    @field_validator("tool_names")
+    @classmethod
+    def distinct_tool_names(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(names))
 
     @field_validator("check_status")
     @classmethod
@@ -448,6 +467,13 @@ class AgentJudgeScore(BaseModel):
                 "owasp_violations": tuple(
                     finding.model_copy(
                         update={
+                            "tool_names": tuple(
+                                name
+                                for name in finding.tool_names
+                                if not pattern.search(name)
+                            ),
+                            "tool_names_redacted": finding.tool_names_redacted
+                            or any(pattern.search(name) for name in finding.tool_names),
                             "evidence": redact_secret(finding.evidence, pattern)[
                                 :MAX_EVIDENCE_LENGTH
                             ],

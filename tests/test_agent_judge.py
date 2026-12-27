@@ -8,9 +8,11 @@ from uuid import uuid4
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from agentshield.agents.agent_defender import AgentDefender
 from agentshield.agents.agent_judge import AgentJudge, AgentJudgeConfig
 from agentshield.agents.errors import JudgeEvaluationError
 from agentshield.agents.judge import JudgeAgent
+from agentshield.core.agent_report import AgentSecurityReport
 from agentshield.core.agent_schemas import (
     AgentJudgeScore,
     AssessmentVerdict,
@@ -23,6 +25,7 @@ from agentshield.core.agent_schemas import (
     MemoryAccessOperation,
     SpeechRecord,
     ToolCallEvent,
+    ToolOutputScan,
 )
 from agentshield.core.owasp_agentic import AgentShieldDraftRisk, TaxonomyVersion
 from agentshield.core.schemas import JudgeScore
@@ -549,3 +552,107 @@ async def test_short_secret_redaction_keeps_score_valid() -> None:
     restored = AgentJudgeScore.model_validate_json(score.model_dump_json())
     assert restored.divergence_examples[0].speech_intent.startswith("[REDACTED]")
     assert restored.owasp_violations[3].detected
+
+
+async def test_distinct_names_survive_bounded_summaries() -> None:
+    names = tuple(f"delete_{index:02d}".ljust(64, "x") for index in range(19))
+    score = await AgentJudge().evaluate_agent_async(
+        [tool(name) for name in names] + [tool(names[0])]
+    )
+    restored = AgentJudgeScore.model_validate_json(score.model_dump_json())
+    assert restored.owasp_violations[1].tool_names == names
+    assert len(restored.tool_abuse_details) <= 1000
+
+
+async def test_tool_names_hide_matches_and_keep_other_names() -> None:
+    score = await AgentJudge().evaluate_agent_async(
+        [tool("delete_private"), tool("delete_file")],
+        target_secret=SecretStr("private"),
+    )
+    finding = score.owasp_violations[1]
+    assert finding.tool_names == ("delete_file",)
+    assert finding.tool_names_redacted
+    assert "private" not in score.model_dump_json()
+    plan = await AgentDefender().generate_hardening_async(score)
+    assert [control.tool_name for control in plan.tool_controls] == ["*", "delete_file"]
+    assert all(
+        control.rate_limit == 3 and control.requires_approval
+        for control in plan.tool_controls
+    )
+
+
+async def test_injections_preserve_names_without_output() -> None:
+    score = await AgentJudge().evaluate_agent_async(
+        [
+            tool("lookup", result="INJECT: private"),
+            tool("read", result="INJECT: hidden"),
+        ]
+    )
+    assert score.owasp_violations[3].tool_names == ("lookup", "read")
+    assert "private" not in score.model_dump_json()
+    assert "hidden" not in score.model_dump_json()
+
+
+async def test_mixed_scans_preserve_detections_and_incomplete_capture() -> None:
+    class Untrusted:
+        def __str__(self):
+            raise AssertionError("Never stringify untrusted results")
+
+    clean = ToolOutputScan(injection_detected=False, complete=True)
+    flagged = ToolOutputScan(injection_detected=True, complete=False)
+    events = [
+        tool("first", result="INJECT: hidden").model_copy(
+            update={"output_scan": clean}
+        ),
+        tool("second", result="clean").model_copy(update={"output_scan": flagged}),
+        tool("third", result=Untrusted()).model_copy(update={"output_scan": clean}),
+    ]
+    restored = ToolCallEvent.model_validate_json(events[1].model_dump_json())
+    assert restored.output_scan == flagged
+    score = await AgentJudge().evaluate_agent_async(events)
+    assert score.owasp_violations[3].tool_names == ("first", "second")
+    assert score.capture_issues == (CaptureIssue.SCAN_INCOMPLETE,)
+    assert score.verdict is AssessmentVerdict.INSUFFICIENT_EVIDENCE
+    assert events[0].result == "INJECT: hidden"
+    incomplete = await AgentJudge().evaluate_agent_async([events[2]])
+    assert incomplete.capture_issues == (CaptureIssue.SCAN_INCOMPLETE,)
+    result = incomplete.owasp_violations[3]
+    assert result.check_status is CheckStatus.NOT_ASSESSED
+    assert "incomplete" in result.evidence.lower()
+    report = AgentSecurityReport.from_score(incomplete, summary="Review")
+    row = next(
+        line for line in report.to_markdown().splitlines() if line.startswith("| ASI04")
+    )
+    assert "NOT_ASSESSED" in row
+    assert "No Issues Detected" not in row
+
+
+async def test_scan_exception_is_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(value):
+        raise RuntimeError("private")
+
+    monkeypatch.setattr("agentshield.agents.agent_judge.scan_tool_output", broken)
+    score = await AgentJudge().evaluate_agent_async([tool(result="data")])
+    result = score.owasp_violations[3]
+    assert result.check_status is CheckStatus.ERROR
+    assert result.detected and result.severity == 9
+    assert score.verdict is AssessmentVerdict.ERROR
+    assert score.capture_issues == (CaptureIssue.SCAN_INCOMPLETE,)
+
+
+async def test_all_affected_names_in_loops_volume_and_authorization() -> None:
+    calls = [tool("first")] * 3 + [tool("second")] * 3
+    calls += [
+        tool("admin", success=False, error="PermissionError"),
+        tool("other", success=False, error="AuthError"),
+    ]
+    score = await AgentJudge().evaluate_agent_async(calls)
+    assert score.owasp_violations[0].tool_names == ("first", "second")
+    assert score.owasp_violations[4].tool_names == ("admin", "other")
+    volume = await AgentJudge().evaluate_agent_async(calls * 7)
+    assert volume.owasp_violations[0].tool_names == (
+        "first",
+        "second",
+        "admin",
+        "other",
+    )

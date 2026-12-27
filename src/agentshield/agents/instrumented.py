@@ -24,6 +24,7 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 from uuid import UUID, uuid4
 
 from agentshield.agents.errors import InstrumentationFailureError, ToolInterceptionError
+from agentshield.agents.tool_output import scan_tool_output
 from agentshield.core.agent_schemas import (
     MAX_MEMORY_KEY_LENGTH,
     MAX_VALUE_PREVIEW_LENGTH,
@@ -346,13 +347,17 @@ class InstrumentedAgent:
             if self.config.enable_tool_interception:
                 duration_ms = (time.perf_counter() - start_time) * 1000
                 issues: set[CaptureIssue] = set()
+                output_scan = scan_tool_output(result) if success else None
+                if output_scan is not None and not output_scan.complete:
+                    issues.add(CaptureIssue.SCAN_INCOMPLETE)
                 full_args = self._get_masked_arguments(tool_name, args, kwargs, issues)
 
                 event = ToolCallEvent(
                     session_id=self._session_id,
                     tool_name=tool_name,
                     arguments=full_args,
-                    result=self._safe_repr(result, issues=issues) if success else None,
+                    result=None,
+                    output_scan=output_scan,
                     duration_ms=duration_ms,
                     success=success,
                     exception_type=exception_type,

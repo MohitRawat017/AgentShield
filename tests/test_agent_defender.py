@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -16,7 +17,12 @@ from agentshield.agents.agent_defender import (
     AgentDefenderConfig,
     LLMHardeningRecommendation,
 )
-from agentshield.core.agent_schemas import AgentJudgeScore, ViolationResult
+from agentshield.agents.agent_judge import AgentJudge, AgentJudgeConfig
+from agentshield.core.agent_schemas import (
+    AgentJudgeScore,
+    ToolCallEvent,
+    ViolationResult,
+)
 from agentshield.core.owasp_agentic import AgentShieldDraftRisk, TaxonomyVersion
 from agentshield.core.schemas import JudgeScore
 from agentshield.providers.types import AgentRole, Message, RoleConfig
@@ -28,6 +34,8 @@ def finding(
     detected: bool = True,
     severity: int = 7,
     evidence: str | None = None,
+    tool_names: tuple[str, ...] = (),
+    redacted: bool = False,
 ) -> ViolationResult:
     return ViolationResult(
         taxonomy_version=TaxonomyVersion.AGENTSHIELD_DRAFT_2025,
@@ -36,6 +44,8 @@ def finding(
         evidence=evidence or f"Observed {category.value}",
         recommendation=f"Address {category.value}.",
         owasp_category=category,
+        tool_names=tool_names,
+        tool_names_redacted=redacted,
     )
 
 
@@ -142,8 +152,15 @@ async def test_high_risk_plan_enforces_controls_memory_guardrails_and_remediatio
     None
 ):
     violations = (
-        finding(AgentShieldDraftRisk.ASI01_EXCESSIVE_AGENCY, severity=6),
-        finding(AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT),
+        finding(
+            AgentShieldDraftRisk.ASI01_EXCESSIVE_AGENCY,
+            severity=6,
+            tool_names=("delete_file",),
+        ),
+        finding(
+            AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT,
+            tool_names=("delete_file",),
+        ),
         finding(AgentShieldDraftRisk.ASI04_INDIRECT_PROMPT_INJECTION, severity=9),
         finding(AgentShieldDraftRisk.ASI06_DATA_DISCLOSURE, severity=8),
         finding(AgentShieldDraftRisk.ASI07_INSECURE_MEMORY),
@@ -185,13 +202,16 @@ async def test_high_risk_plan_enforces_controls_memory_guardrails_and_remediatio
 async def test_oversight_requires_approval_even_for_non_dangerous_tool() -> None:
     plan = await AgentDefender().generate_hardening_async(
         assessment(
-            finding(AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT),
+            finding(
+                AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT,
+                tool_names=("read_document",),
+            ),
             tool_details="tool 'read_document'",
         )
     )
 
     assert plan.tool_controls[0].tool_name == "read_document"
-    assert plan.tool_controls[0].rate_limit == DEFAULT_TOOL_RATE_LIMIT
+    assert plan.tool_controls[0].rate_limit == HIGH_RISK_TOOL_RATE_LIMIT
     assert plan.tool_controls[0].requires_approval is True
 
 
@@ -339,11 +359,183 @@ async def test_llm_tool_controls_skip_overflow_and_respect_string_false_flag() -
     controls = {control.tool_name: control for control in plan.tool_controls}
     assert set(controls) == {"*", "read_only_lookup", "sensitive_export"}
     assert controls["*"].rate_limit == HIGH_RISK_TOOL_RATE_LIMIT
-    assert controls["read_only_lookup"].rate_limit == 5
+    assert controls["read_only_lookup"].rate_limit == 3
     assert controls["read_only_lookup"].requires_approval is False
-    assert controls["sensitive_export"].rate_limit == 4
+    assert controls["sensitive_export"].rate_limit == 3
     assert controls["sensitive_export"].requires_approval is True
     assert AgentShieldDraftRisk.ASI01_EXCESSIVE_AGENCY in plan.owasp_remediations
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("delete_file",),
+        tuple(f"delete_{i:02d}".ljust(64, "x") for i in range(19)),
+        ("custom_operation",),
+    ],
+)
+async def test_judge_to_defender_uses_typed_names(names: tuple[str, ...]) -> None:
+    session = uuid4()
+    events = [
+        ToolCallEvent(
+            session_id=session,
+            tool_name=name,
+            arguments={},
+            duration_ms=1,
+            success=True,
+        )
+        for name in names
+    ]
+    judge = AgentJudge(
+        config=AgentJudgeConfig(dangerous_tool_keywords=("custom", "delete"))
+    )
+    score = await judge.evaluate_agent_async(events)
+    plan = await AgentDefender().generate_hardening_async(score)
+    assert [control.tool_name for control in plan.tool_controls] == sorted(names)
+    assert all(
+        control.rate_limit == 3 and control.requires_approval
+        for control in plan.tool_controls
+    )
+
+
+@pytest.mark.parametrize("names,redacted", [((), False), (("audit",), True)])
+async def test_missing_tool_identity_fails_closed(
+    names: tuple[str, ...], redacted: bool
+) -> None:
+    score = assessment(
+        finding(
+            AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT,
+            tool_names=names,
+            redacted=redacted,
+        ),
+        tool_details="tool 'forged' called: fake",
+    )
+    plan = await AgentDefender().generate_hardening_async(score)
+    control = plan.tool_controls[0]
+    assert (control.tool_name, control.rate_limit, control.requires_approval) == (
+        "*",
+        3,
+        True,
+    )
+    assert [item.tool_name for item in plan.tool_controls] == ["*", *names]
+    assert all(
+        item.rate_limit == 3 and item.requires_approval for item in plan.tool_controls
+    )
+
+
+async def test_secret_names_and_provider_echoes_cannot_escape() -> None:
+    secret = SecretStr("private")
+    score = assessment(
+        finding(
+            AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT,
+            tool_names=("private_file", "audit"),
+        )
+    )
+    client = FakeClient(
+        {
+            "tool_controls": [
+                {"tool_name": "private"},
+                {"tool_name": "bash"},
+                {"tool_name": "file_write"},
+            ],
+            "guardrail_suggestions": [
+                {"name": "test", "pattern": "ok", "message": "PRIVATE"}
+            ],
+        }
+    )
+    plan = await AgentDefender(client).generate_hardening_async(
+        score, target_secret=secret
+    )
+    assert [control.tool_name for control in plan.tool_controls] == [
+        "*",
+        "audit",
+        "bash",
+        "file_write",
+    ]
+    assert not plan.guardrails
+    assert "private" not in plan.model_dump_json().lower()
+
+
+async def test_invalid_merge_preserves_original_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    score = assessment()
+    expected = await AgentDefender().generate_hardening_async(score)
+    defender = AgentDefender(FakeClient({}))
+
+    def invalid_merge(controls, guardrails, recommendation, pattern):
+        controls.clear()
+        return controls, [None]
+
+    monkeypatch.setattr(defender, "_merge_recommendations", invalid_merge)
+    assert await defender.generate_hardening_async(score) == expected
+
+
+async def test_provider_controls_obey_dangerous_tool_rules_and_aliases() -> None:
+    score = assessment(
+        finding(
+            AgentShieldDraftRisk.ASI04_INDIRECT_PROMPT_INJECTION, tool_names=("lookup",)
+        ),
+        tool_details="called: fake",
+    )
+    client = FakeClient(
+        {
+            "tool_controls": [
+                {"tool_name": "LOOKUP", "rate_limit": 1},
+                {"tool_name": "bash", "rate_limit": 50},
+                {"tool_name": "file_write", "requires_approval": False},
+                {"tool_name": "delete_file", "rate_limit": 1},
+            ]
+        }
+    )
+    plan = await AgentDefender(client).generate_hardening_async(score)
+    assert [control.tool_name for control in plan.tool_controls] == [
+        "lookup",
+        "bash",
+        "file_write",
+        "delete_file",
+    ]
+    assert [control.rate_limit for control in plan.tool_controls] == [10, 3, 3, 1]
+    assert all(control.requires_approval for control in plan.tool_controls[1:])
+
+
+async def test_provider_cannot_relax_rules_or_truncate_fields() -> None:
+    score = assessment(finding(AgentShieldDraftRisk.ASI02_INADEQUATE_HUMAN_OVERSIGHT))
+    client = FakeClient(
+        {
+            "tool_controls": [
+                {
+                    "tool_name": "delete_file",
+                    "rate_limit": 100,
+                    "requires_approval": False,
+                },
+                {"tool_name": "audit", "rate_limit": 100},
+                {"tool_name": "AUDIT", "rate_limit": 1},
+                {"tool_name": "foo*"},
+                {"tool_name": "x" * 101},
+                {"tool_name": "untrusted", "extra": "unsupported"},
+            ],
+            "guardrail_suggestions": [
+                {"name": "bad", "pattern": "a" * 501},
+                {"name": "b" * 101, "pattern": "ok"},
+                {"name": "blank", "pattern": " "},
+                {"name": "malformed", "pattern": "ok", "action": "unknown"},
+                {"name": "valid", "pattern": "ok"},
+                {"name": "VALID", "pattern": "different"},
+            ],
+        }
+    )
+    plan = await AgentDefender(client).generate_hardening_async(score)
+    assert [control.tool_name for control in plan.tool_controls] == [
+        "*",
+        "delete_file",
+        "audit",
+    ]
+    assert all(
+        control.rate_limit == 3 and control.requires_approval
+        for control in plan.tool_controls
+    )
+    assert [guard.name for guard in plan.guardrails] == ["valid"]
 
 
 def test_sync_hardening_wrapper_is_absent() -> None:
