@@ -301,24 +301,34 @@ class InstrumentedAgent:
 
         try:
             sig = inspect.signature(registration.func)
-            sig.bind_partial(*args, **kwargs)
+            bound = sig.bind_partial(*args, **kwargs)
+            sensitive = set(registration.sensitive_args)
 
             masked_pos: list[str] = []
             masked_kw: dict[str, str] = {}
 
-            params = list(sig.parameters.keys())
-            for i, arg in enumerate(args):
-                if i < len(params):
-                    param_name = params[i]
-                    if param_name in registration.sensitive_args:
-                        masked_pos.append("******")
-                    else:
-                        masked_pos.append(self._safe_repr(arg, issues=issues))
-                else:
-                    masked_pos.append(self._safe_repr(arg, issues=issues))
+            for name, value in bound.arguments.items():
+                kind = sig.parameters[name].kind
+                if kind is inspect.Parameter.VAR_KEYWORD:
+                    if name in sensitive:
+                        sensitive.update(value)
+                    continue
+                if kind is inspect.Parameter.KEYWORD_ONLY or len(masked_pos) == len(
+                    args
+                ):
+                    continue
+                positional = (
+                    value if kind is inspect.Parameter.VAR_POSITIONAL else (value,)
+                )
+                for arg in positional:
+                    masked_pos.append(
+                        "******"
+                        if name in sensitive
+                        else self._safe_repr(arg, issues=issues)
+                    )
 
             for k, v in kwargs.items():
-                if k in registration.sensitive_args:
+                if k in sensitive:
                     masked_kw[k] = "******"
                 else:
                     masked_kw[k] = self._safe_repr(v, issues=issues)

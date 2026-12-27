@@ -828,3 +828,88 @@ def test_repeated_cycles_consume_scan_budget(monkeypatch) -> None:
     scan = tool_output.scan_tool_output(result)
     assert not scan.complete
     assert not scan.injection_detected
+
+
+def test_masking_sensitive_variadics_preserves_tool_inputs(instrumented_agent) -> None:
+    received = []
+
+    def tool(*values, **options):
+        received.append((values, options))
+
+    agent = instrumented_agent
+    agent.register_tool("tool", tool, "desc", ["values", "options"])
+    agent.intercept_tool_call("tool", "first", "second", token="third")
+    assert received == [(("first", "second"), {"token": "third"})]
+    serialized = agent.tool_calls[0].model_dump_json()
+    assert all(value not in serialized for value in ("first", "second", "third"))
+    assert ToolCallEvent.model_validate_json(serialized).arguments == {
+        "positional": ["******", "******"],
+        "keyword": {"token": "******"},
+    }
+
+
+def test_masking_respects_parameter_kinds_and_explicit_keys(instrumented_agent) -> None:
+    received = []
+
+    def tool(endpoint, /, mode, *values, label, **options):
+        received.append((endpoint, mode, values, label, options))
+
+    agent = instrumented_agent
+    agent.register_tool("tool", tool, "desc", ["values", "token", "label"])
+    agent.intercept_tool_call(
+        "tool",
+        "public",
+        1,
+        "private1",
+        "private2",
+        label="private3",
+        token="private4",
+        endpoint="other",
+    )
+    assert received == [
+        (
+            "public",
+            1,
+            ("private1", "private2"),
+            "private3",
+            {"token": "private4", "endpoint": "other"},
+        )
+    ]
+    serialized = agent.tool_calls[0].model_dump_json()
+    assert "private" not in serialized
+    assert ToolCallEvent.model_validate_json(serialized).arguments == {
+        "positional": ["'public'", "1", "******", "******"],
+        "keyword": {"label": "******", "token": "******", "endpoint": "'other'"},
+    }
+
+
+def test_sensitive_kwargs_exclude_explicit_parameters(instrumented_agent) -> None:
+    def tool(*values, label, **options):
+        return values, label, options
+
+    agent = instrumented_agent
+    agent.register_tool("tool", tool, "desc", ["options"])
+    assert agent.intercept_tool_call(
+        "tool", "public", label="visible", token="private"
+    ) == (("public",), "visible", {"token": "private"})
+    serialized = agent.tool_calls[0].model_dump_json()
+    assert "private" not in serialized
+    assert ToolCallEvent.model_validate_json(serialized).arguments == {
+        "positional": ["'public'"],
+        "keyword": {"label": "'visible'", "token": "******"},
+    }
+
+
+def test_all_sensitive_varargs_are_masked(instrumented_agent) -> None:
+    def tool(*values):
+        return values
+
+    agent = instrumented_agent
+    agent.register_tool("tool", tool, "desc", ["values"])
+    assert agent.intercept_tool_call("tool", "first", "second") == ("first", "second")
+    serialized = agent.tool_calls[0].model_dump_json()
+    assert "first" not in serialized and "second" not in serialized
+    assert ToolCallEvent.model_validate_json(serialized).arguments["positional"] == [
+        "******",
+        "******",
+    ]

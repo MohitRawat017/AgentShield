@@ -159,6 +159,27 @@ async def test_openai_structured_generation_returns_parsed_model() -> None:
 
 
 @pytest.mark.asyncio
+async def test_openai_invalid_structured_output_hides_response_details() -> None:
+    class Score(BaseModel):
+        score: int
+
+    client = object.__new__(openai_client.OpenAIClient)
+    client.role_config = provider_types.RoleConfig(
+        role=provider_types.AgentRole.JUDGE, model_id="test-model"
+    )
+    client.client = Mock()
+    message = SimpleNamespace(parsed=None, content='{"score":"private-sentinel"}')
+    client.client.chat.completions.parse = AsyncMock(
+        return_value=SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    )
+    with pytest.raises(
+        provider_errors.ProviderClientError, match="invalid structured output"
+    ) as error:
+        await client.generate_structured_evaluation("evaluate", Score)
+    assert "private-sentinel" not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.asyncio
 async def test_openai_structured_refusal_maps_to_provider_error() -> None:
     client = object.__new__(openai_client.OpenAIClient)
     client.role_config = provider_types.RoleConfig(

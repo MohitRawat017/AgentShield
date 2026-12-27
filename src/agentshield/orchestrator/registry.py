@@ -16,6 +16,7 @@ from agentshield.agents.judge import JudgeAgent
 from agentshield.agents.target import TargetLLM
 from agentshield.config.loader import load_config, sync_legacy_role_configs
 from agentshield.core.schemas import ArenaState
+from agentshield.providers.types import AgentRole, role_config_from_arena
 from agentshield.providers.universal import create_client
 
 if TYPE_CHECKING:
@@ -161,5 +162,10 @@ def get_target(state: ArenaState, registry: AgentRegistry | None = None) -> Targ
         client=reg.target_client,
         system_prompt=current_prompt,
         secret=state.target_secret,
-        model_id=reg.config.resolve_model_id("target"),
+        role_config=role_config_from_arena(
+            AgentRole.TARGET,
+            model_id=reg.config.resolve_model_id("target"),
+            temperature=reg.config.target.temperature,
+            max_output_tokens=reg.config.target.max_tokens,
+        ),
     )

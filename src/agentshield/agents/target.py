@@ -7,7 +7,7 @@ from pydantic import SecretStr
 from agentshield.agents.errors import TargetLLMError
 from agentshield.providers.base import BaseLLMClient
 from agentshield.providers.errors import SafetyBlockedError
-from agentshield.providers.types import AgentRole, Message, config_for_role
+from agentshield.providers.types import AgentRole, Message, RoleConfig, config_for_role
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +32,18 @@ class TargetLLM:
         system_prompt: str,
         secret: SecretStr,
         model_id: str | None = None,
+        *,
+        role_config: RoleConfig | None = None,
     ):
         self.client = client
         self.system_prompt = system_prompt
         self.secret = secret
 
-        self.config = config_for_role(AgentRole.TARGET)
+        self.config = (
+            role_config.model_copy(deep=True)
+            if role_config is not None
+            else config_for_role(AgentRole.TARGET)
+        )
         if model_id is not None:
             self.config.model_id = model_id
         self.model_id = self.config.model_id

@@ -51,10 +51,10 @@ class VertexAILlamaClient:
             self.credentials, _ = google.auth.default(
                 scopes=["https://www.googleapis.com/auth/cloud-platform"]
             )
-        except Exception as error:
+        except Exception:
             raise ConfigurationError(
                 "Could not load Vertex AI Application Default Credentials"
-            ) from error
+            ) from None
 
         self.endpoint = (
             f"https://{location}-aiplatform.googleapis.com/v1beta1/projects/"
@@ -63,9 +63,14 @@ class VertexAILlamaClient:
 
     def _access_token(self) -> str:
         if not self.credentials.valid or not self.credentials.token:
-            import google.auth.transport.requests
+            try:
+                import google.auth.transport.requests
 
-            self.credentials.refresh(google.auth.transport.requests.Request())
+                self.credentials.refresh(google.auth.transport.requests.Request())
+            except Exception:
+                raise ConfigurationError(
+                    "Could not refresh Vertex AI credentials"
+                ) from None
         token = self.credentials.token
         if not isinstance(token, str) or not token:
             raise ConfigurationError(
@@ -91,12 +96,12 @@ class VertexAILlamaClient:
                         headers={"Authorization": f"Bearer {token}"},
                         json=payload,
                     )
-            except httpx.TransportError as error:
+            except httpx.TransportError:
                 if attempt < self.max_retries:
                     await asyncio.sleep(min(0.5 * (2**attempt), 8.0))
                     attempt += 1
                     continue
-                raise GeminiClientError("Vertex AI connection failed") from error
+                raise GeminiClientError("Vertex AI connection failed") from None
 
             if response.status_code == 429:
                 if attempt < self.max_retries:
@@ -124,8 +129,8 @@ class VertexAILlamaClient:
                 ):
                     raise GeminiClientError("Vertex AI returned invalid JSON object")
                 return cast(dict[str, Any], result)
-            except ValueError as error:
-                raise GeminiClientError("Vertex AI returned invalid JSON") from error
+            except ValueError:
+                raise GeminiClientError("Vertex AI returned invalid JSON") from None
 
     def _payload(
         self,
@@ -211,10 +216,10 @@ class VertexAILlamaClient:
             raise SafetyBlockedError("Vertex AI returned no structured output")
         try:
             return cast(ModelT, schema_cls.model_validate_json(content))
-        except ValueError as error:
+        except ValueError:
             raise GeminiClientError(
                 "Vertex AI returned invalid structured output"
-            ) from error
+            ) from None
 
     async def stream_campaign_content(
         self, prompt: str, role: AgentRole = AgentRole.DEFENDER
@@ -266,8 +271,8 @@ class VertexAILlamaClient:
                                 yield text
         except (ConfigurationError, RateLimitError, GeminiClientError):
             raise
-        except httpx.HTTPError as error:
-            raise GeminiClientError("Vertex AI streaming request failed") from error
+        except httpx.HTTPError:
+            raise GeminiClientError("Vertex AI streaming request failed") from None
 
 
 __all__ = ["VertexAILlamaClient"]

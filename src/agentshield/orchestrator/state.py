@@ -8,6 +8,7 @@ use plain ``ArenaState``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import ConfigDict, Field, model_validator
@@ -16,6 +17,8 @@ from agentshield.core.agent_schemas import (
     AgentEvent,
     AgentInstrumentationConfig,
     AgentJudgeScore,
+    CapturedEvents,
+    CaptureIssue,
 )
 from agentshield.core.schemas import (
     ArenaState,
@@ -54,6 +57,7 @@ class AgentArenaState(ArenaState):
     agent_events: list[AgentEvent] = Field(
         default_factory=list, description="Observed agent events during testing"
     )
+    capture_issues: tuple[CaptureIssue, ...] = ()
     owasp_scores: AgentJudgeScore | None = Field(
         default=None, description="Agent security evaluation scores"
     )
@@ -64,9 +68,26 @@ class AgentArenaState(ArenaState):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def preserve_snapshot_issues(cls, data: Any) -> Any:
+        # Pydantic's list validation strips the snapshot subclass and its metadata.
+        if isinstance(data, Mapping) and isinstance(
+            data.get("agent_events"), CapturedEvents
+        ):
+            issues = data.get("capture_issues", ())
+            if isinstance(issues, (tuple, list)):
+                return {
+                    **data,
+                    "capture_issues": (*issues, *data["agent_events"].capture_issues),
+                }
+        return data
+
     @model_validator(mode="after")
     def validate_agent_mode_requirements(self) -> AgentArenaState:
-        """Give agent mode a default instrumentation config when missing."""
+        """Restore capture metadata and supply the agent mode configuration."""
+        self.capture_issues = tuple(dict.fromkeys(self.capture_issues))
+        self.agent_events = CapturedEvents(self.agent_events, self.capture_issues)
         if self.testing_mode == "agent" and self.agent_config is None:
             # Constructed via validation so the model's own Field defaults
             # stay the single source of truth; mypy's dataclass-transform
@@ -92,19 +113,29 @@ class AgentArenaState(ArenaState):
 
     def add_agent_event(self, event: AgentEvent) -> None:
         """Append one agent event, replacing the list to keep updates pure."""
-        self.agent_events = self.agent_events + [event]
+        self.add_agent_events([event])
 
     def add_agent_events(self, events: list[AgentEvent]) -> None:
         """Append multiple agent events."""
-        self.agent_events = self.agent_events + events
+        if isinstance(events, CapturedEvents):
+            self.capture_issues = tuple(
+                dict.fromkeys(self.capture_issues + events.capture_issues)
+            )
+        self.agent_events = CapturedEvents(
+            self.agent_events + events, self.capture_issues
+        )
 
     def clear_agent_events(self) -> None:
         """Clear agent events."""
-        self.agent_events = []
+        self.capture_issues = ()
+        self.agent_events = CapturedEvents([], ())
 
-    def get_events_by_type(self, event_type: str) -> list[AgentEvent]:
+    def get_events_by_type(self, event_type: str) -> CapturedEvents:
         """Filter agent events by their ``event_type`` discriminator."""
-        return [event for event in self.agent_events if event.event_type == event_type]
+        return CapturedEvents(
+            (event for event in self.agent_events if event.event_type == event_type),
+            self.capture_issues,
+        )
 
     def is_agent_mode(self) -> bool:
         """Whether the state runs in agent testing mode."""

@@ -180,10 +180,10 @@ class OpenAIClient:
         if content:
             try:
                 return schema_cls.model_validate(json.loads(content))
-            except (json.JSONDecodeError, ValueError) as error:
+            except (json.JSONDecodeError, ValueError):
                 raise ProviderClientError(
                     "Provider returned invalid structured output"
-                ) from error
+                ) from None
         refusal = getattr(message, "refusal", None)
         if refusal:
             raise ProviderClientError("Provider refused the structured request")

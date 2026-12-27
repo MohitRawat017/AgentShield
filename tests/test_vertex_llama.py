@@ -1,6 +1,8 @@
+import traceback
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from pydantic import BaseModel
 
@@ -76,11 +78,45 @@ async def test_vertex_structured_request_includes_schema_and_validates_response(
 async def test_vertex_structured_request_rejects_schema_invalid_json() -> None:
     client = _client()
     client._post = AsyncMock(
-        return_value={"choices": [{"message": {"content": '{"score":"bad"}'}}]}
+        return_value={
+            "choices": [{"message": {"content": '{"score":"private-sentinel"}'}}]
+        }
     )
 
-    with pytest.raises(GeminiClientError, match="invalid structured output"):
+    with pytest.raises(GeminiClientError, match="invalid structured output") as error:
         await client.generate_structured_evaluation("judge this", _Evaluation)
+    assert "private-sentinel" not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["connection", "json", "stream"])
+async def test_vertex_transport_traceback_hides_private_details(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    client = _client()
+    monkeypatch.setattr(
+        "agentshield.providers.vertex_llama.asyncio.to_thread",
+        AsyncMock(return_value="adc-token"),
+    )
+    transport = MagicMock()
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: transport)
+    http = transport.__aenter__.return_value
+    http.post = AsyncMock()
+    if failure == "json":
+        http.post.return_value = httpx.Response(200, content=b"invalid")
+        http.post.return_value.json = MagicMock(
+            side_effect=ValueError("private-sentinel")
+        )
+    elif failure == "connection":
+        http.post.side_effect = httpx.ConnectError("private-sentinel")
+    else:
+        http.stream = MagicMock(side_effect=httpx.ReadError("private-sentinel"))
+    with pytest.raises(GeminiClientError) as error:
+        if failure == "stream":
+            await anext(client.stream_campaign_content("test"))
+        else:
+            await client._post({"model": "test"})
+    assert "private-sentinel" not in "".join(traceback.format_exception(error.value))
 
 
 @pytest.mark.asyncio
@@ -106,6 +142,41 @@ def test_vertex_auth_uses_valid_adc_token() -> None:
     client.credentials = SimpleNamespace(valid=True, token="adc-token")
 
     assert client._access_token() == "adc-token"
+
+
+def test_vertex_auth_load_failure_hides_private_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import google.auth
+
+    monkeypatch.setattr(
+        google.auth, "default", MagicMock(side_effect=RuntimeError("private-sentinel"))
+    )
+    with pytest.raises(
+        ConfigurationError, match="Application Default Credentials"
+    ) as error:
+        VertexAILlamaClient(project_id="test-project")
+    assert "private-sentinel" not in "".join(traceback.format_exception(error.value))
+
+
+def test_vertex_auth_refresh_failure_hides_private_details() -> None:
+    client = _client()
+    client.credentials = SimpleNamespace(
+        valid=False,
+        token=None,
+        refresh=MagicMock(side_effect=RuntimeError("private-sentinel")),
+    )
+    with pytest.raises(ConfigurationError, match="refresh") as error:
+        client._access_token()
+    assert "private-sentinel" not in "".join(traceback.format_exception(error.value))
+
+
+def test_vertex_auth_missing_token_after_refresh() -> None:
+    client = _client()
+    client.credentials = SimpleNamespace(valid=False, token=None, refresh=MagicMock())
+    with pytest.raises(ConfigurationError, match="did not provide an access token"):
+        client._access_token()
+    client.credentials.refresh.assert_called_once()
 
 
 def test_vertex_constructor_uses_application_default_credentials(
