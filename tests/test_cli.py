@@ -82,19 +82,20 @@ def test_api_starts_uvicorn_with_defaults(
     )
 
 
+@pytest.mark.parametrize("port", [9000, 8501, 0])
 def test_api_honors_host_port_and_verbose(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], port: int
 ) -> None:
     _forbid_subprocess(monkeypatch)
     uvicorn_run = _install_fake_uvicorn(monkeypatch)
-    code = _invoke(monkeypatch, "api", "--host", "127.0.0.1", "--port", "9000", "-v")
+    code = _invoke(monkeypatch, "api", "--host", "127.0.0.1", "--port", str(port), "-v")
     out = capsys.readouterr().out
     assert code == 0
-    assert "Starting API server on 127.0.0.1:9000" in out
+    assert f"Starting API server on 127.0.0.1:{port}" in out
     uvicorn_run.assert_called_once_with(
         "agentshield.api.main:app",
         host="127.0.0.1",
-        port=9000,
+        port=port,
         reload=True,
     )
 

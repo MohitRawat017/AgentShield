@@ -1,8 +1,11 @@
 import importlib
+import shlex
+from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
 
+from agentshield.config.loader import load_config
 from agentshield.config.models import ArenaConfig, ModelConfig, ProviderConfig
 from agentshield.providers.errors import ConfigurationError
 
@@ -104,6 +107,41 @@ def sdk(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
     return calls
+
+
+@pytest.mark.parametrize(
+    ("filename", "prefix"), [(".env.example", "# "), ("BACKEND.md", "export ")]
+)
+@pytest.mark.parametrize("keyless", [False, True])
+def test_documented_compatible_endpoint(
+    filename: str, prefix: str, keyless: bool, sdk: list[dict]
+) -> None:
+    document = Path(__file__).resolve().parents[1] / filename
+    sample = {}
+    for line in document.read_text(encoding="utf-8").splitlines():
+        assignment = line.removeprefix(prefix)
+        if assignment == line or not assignment.startswith(
+            ("RC_PROVIDERS__CUSTOM__", "RC_JUDGE__PROVIDER=", "RC_DEFENDER__PROVIDER=")
+        ):
+            continue
+        (setting,) = shlex.split(assignment, comments=True)
+        name, value = setting.split("=", 1)
+        sample[name] = value
+
+    key = "RC_PROVIDERS__CUSTOM__API_KEY"
+    assert sample[key]
+    if keyless:
+        del sample[key]
+    config = load_config(environ=sample)
+    assert config.providers["custom"].kind == "openai_compatible"
+    for role in ("judge", "defender"):
+        assert getattr(config, role).provider == "custom"
+        client = factory.create_client(role, config)
+        assert client.role_config.model_id == sample["RC_PROVIDERS__CUSTOM__MODEL"]
+        options = sdk.pop()
+        assert options["base_url"] == sample["RC_PROVIDERS__CUSTOM__API_BASE"]
+        assert options["api_key"] == sample.get(key, "not-required")
+        assert options["api_key"] != "generic-key"
 
 
 @pytest.mark.parametrize("kind", ["openrouter", "openai_compatible"])

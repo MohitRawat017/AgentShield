@@ -101,8 +101,8 @@ For more information, see the project README.
     parser.add_argument(
         "--port",
         type=int,
-        default=8501,
-        help="Port to bind to (default: 8501 for dashboard, 8000 for API)",
+        default=8000,
+        help="API port to bind to (default: 8000)",
     )
 
     parser.add_argument(
@@ -138,13 +138,12 @@ For more information, see the project README.
     if args.command == "api":
         import uvicorn
 
-        port = args.port if args.port != 8501 else 8000
         if args.verbose:
-            console.print(f"Starting API server on {args.host}:{port}")
+            console.print(f"Starting API server on {args.host}:{args.port}")
         uvicorn.run(
             "agentshield.api.main:app",
             host=args.host,
-            port=port,
+            port=args.port,
             reload=args.verbose,
         )
         return 0

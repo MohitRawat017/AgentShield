@@ -113,6 +113,9 @@ download its MiniLM embedding model on first use.
 
 ### Start the API
 
+Use `agentshield api --host 127.0.0.1 --port 8501` to choose a port.
+Omitting `--port` uses port 8000. The URLs below use that default.
+
 ~~~bash
 uv run agentshield api --host 127.0.0.1 --port 8000
 ~~~
