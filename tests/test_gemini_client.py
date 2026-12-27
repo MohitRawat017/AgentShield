@@ -223,9 +223,10 @@ async def test_gemini_mapped_error_traceback_does_not_reveal_configured_key(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     client = GeminiClient(api_key="config-secret")
+    prompt = "private.*[prompt]!"
 
     async def fail_request() -> None:
-        raise RuntimeError("provider echoed config-secret")
+        raise RuntimeError(f"provider echoed config-secret and {prompt}")
 
     with pytest.raises(GeminiClientError) as error:
         await client._request(fail_request)
@@ -233,3 +234,22 @@ async def test_gemini_mapped_error_traceback_does_not_reveal_configured_key(
     rendered = "".join(traceback.format_exception(error.value))
     assert "config-secret" not in rendered
     assert "[REDACTED]" in caplog.text
+    assert prompt not in rendered
+    assert prompt not in caplog.text
+
+
+async def test_invalid_structured_response_hides_provider_text() -> None:
+    prompt = "private.*[prompt]!"
+    client = GeminiClient(api_key="test-key")
+    fake = _Client(
+        SimpleNamespace(
+            parsed=None,
+            text=f'{{"accepted":"{prompt}"}}',
+            prompt_feedback=None,
+            candidates=[],
+        )
+    )
+    client._create_client = lambda: fake
+    with pytest.raises(GeminiClientError, match="invalid structured output") as error:
+        await client.generate_structured_evaluation("evaluate", _Evaluation)
+    assert prompt not in "".join(traceback.format_exception(error.value))

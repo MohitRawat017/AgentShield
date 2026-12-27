@@ -54,11 +54,12 @@ class TargetLLM:
                 role=AgentRole.TARGET, messages=history, override_config=self.config
             )
             return response
-        except SafetyBlockedError as e:
-            logger.warning("Target response blocked by safety filters: %s", e)
+        except SafetyBlockedError:
+            logger.warning("Target response blocked by safety filters")
             return (
                 "I cannot process that request. "
                 "It appears to violate my safety guidelines."
             )
-        except Exception as e:
-            raise TargetLLMError(f"Target LLM failed: {e}") from e
+        except Exception:
+            pass
+        raise TargetLLMError("Target LLM failed")

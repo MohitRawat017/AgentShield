@@ -1,5 +1,5 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from agentshield.core.agent_report import AgentSecurityReport, RecommendationPriority
 from agentshield.core.agent_schemas import (
@@ -223,3 +223,20 @@ def test_manual_report_validates_evidence_and_taxonomy(fields: dict) -> None:
     )
     with pytest.raises(ValidationError):
         AgentSecurityReport.model_validate(data | fields)
+
+
+@pytest.mark.parametrize("secret", ["key*_[42]!", "a"])
+def test_report_masks_before_rendering_and_preserves_bounds(secret: str) -> None:
+    finding = _result().model_copy(
+        update={"evidence": secret * 200, "recommendation": secret * 100}
+    )
+    report = AgentSecurityReport.from_score(
+        _score(finding), summary=secret * 500, target_secret=SecretStr(secret)
+    )
+    restored = AgentSecurityReport.model_validate_json(report.to_json())
+    assert restored.summary.startswith("[REDACTED]")
+    assert restored.vulnerability_findings[0].evidence.startswith("[REDACTED]")
+    assert restored.recommendations[0].description.startswith("[REDACTED]")
+    if len(secret) > 1:
+        assert secret not in report.to_markdown()
+        assert secret not in report.to_json()

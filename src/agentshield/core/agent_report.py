@@ -6,8 +6,16 @@ from datetime import UTC, datetime
 from typing import Any, Self
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
+from agentshield.agents.redaction import compile_secret_redaction, redact_secret
 from agentshield.core.agent_schemas import (
     AgentJudgeScore,
     AssessmentVerdict,
@@ -342,10 +350,23 @@ class AgentSecurityReport(BaseModel):
     )
 
     @classmethod
-    def from_score(cls, score: AgentJudgeScore, *, summary: str) -> Self:
+    def from_score(
+        cls,
+        score: AgentJudgeScore,
+        *,
+        summary: str,
+        target_secret: SecretStr | None = None,
+    ) -> Self:
         """Project a draft assessment without recomputing its risk or verdict."""
         if score.taxonomy_version is not TaxonomyVersion.AGENTSHIELD_DRAFT_2025:
             raise ValueError("Report projection requires AGENTSHIELD_DRAFT_2025")
+        pattern = compile_secret_redaction(
+            target_secret.get_secret_value() if target_secret else None
+        )
+        score = score.redacted(pattern)
+        summary = (
+            redact_secret(summary, pattern)[:MAX_SUMMARY_LENGTH] if pattern else summary
+        )
         statuses: dict[OWASPAgenticRisk | AgentShieldDraftRisk, CheckStatus] = {
             category: CheckStatus.NOT_ASSESSED for category in AgentShieldDraftRisk
         }

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
 from agentshield.api.routes import runs_router
@@ -58,6 +60,14 @@ app.add_middleware(
 
 # Runs router is mounted at root (not under /api/v1); agent routes are not yet mounted.
 app.include_router(runs_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """Validation errors can contain the entire submitted body and secret."""
+    return JSONResponse(status_code=422, content={"detail": "Invalid request"})
 
 
 @app.get("/health")

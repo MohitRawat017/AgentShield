@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import BackgroundTasks, Depends, FastAPI, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -237,7 +237,7 @@ def test_post_run_rejects_blank_secrets_with_422(
         body = _start_body() | {"secret": secret}
         response = client.post("/runs", json=body)
         assert response.status_code == 422, secret
-        assert "non-whitespace" in response.text
+        assert response.json() == {"detail": "Invalid request"}
 
     assert (
         client.post("/runs", json=_start_body() | {"secret": "AB CD"}).status_code
@@ -334,6 +334,124 @@ def test_post_run_validates_body_through_http_layer(
         assert client.post("/runs", json=body).status_code == 422
 
 
+def test_invalid_requests_never_echo_submitted_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _runs_client(monkeypatch)
+    secret = "private.*[secret]"
+    responses = [
+        client.post("/runs", json={"secret": secret}),
+        client.post("/runs", json={"secret": [secret], "system_prompt": secret}),
+        client.post(
+            "/runs",
+            content=f'{{"secret":"{secret}",',
+            headers={"Content-Type": "application/json"},
+        ),
+        client.get(f"/runs/{secret}"),
+    ]
+    for response in responses:
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid request"}
+    assert not routes._runs
+
+
+def test_owner_is_opaque_and_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _runs_client(monkeypatch)
+    monkeypatch.setattr(routes, "ArenaRunner", _make_fake_runner([]))
+    token = "private-token-sentinel"
+    headers = {"Authorization": f"Bearer {token}"}
+    run_id = client.post("/runs", json=_start_body(), headers=headers).json()["run_id"]
+    assert token not in repr(routes._runs)
+    assert client.get(f"/runs/{run_id}", headers=headers).status_code == 200
+    assert client.get(f"/runs/{run_id}/stream", headers=headers).status_code == 200
+    assert client.get(f"/runs/{run_id}").status_code == 404
+    assert client.get(f"/runs/{run_id}/stream").status_code == 404
+
+
+async def test_run_capacity_and_expiry_preserve_live_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _runs_client(monkeypatch)
+    monkeypatch.setattr(routes, "MAX_RUNS", 3)
+    monkeypatch.setattr(routes, "RUN_TTL_SECONDS", 10)
+    monkeypatch.setattr(routes, "ArenaRunner", _make_fake_runner([]))
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(routes, "time", Mock(monotonic=clock))
+    body = models.StartRunRequest(**_start_body())
+
+    async def start() -> UUID:
+        return (await routes.start_run(body, BackgroundTasks(), user_id="owner")).run_id
+
+    running = await start()
+    routes._runs[running]["status"] = models.RunStatus.RUNNING
+    pending = await start()
+    queues = dict(routes._run_queues)
+    old = await start()
+    with pytest.raises(HTTPException) as full:
+        await start()
+    assert full.value.status_code == 503
+    await routes._execute_run(old, body.secret, body.system_prompt, body.max_rounds)
+    clock.return_value = 101.0
+    recent = await start()
+    assert old not in routes._runs
+    await routes._execute_run(recent, body.secret, body.system_prompt, body.max_rounds)
+    clock.return_value = 111.0
+    with pytest.raises(HTTPException) as expired:
+        await routes.get_run_status(recent, user_id="owner")
+    assert expired.value.status_code == 404
+    assert set(routes._runs) == {running, pending}
+    assert routes._run_queues == queues
+
+
+@pytest.mark.parametrize("secret", ["a", ".*[x]"])
+async def test_cancelled_streams_and_poll_share_safe_terminal(
+    monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    _runs_client(monkeypatch)
+    event = {
+        "state": "ATTACKING",
+        "status": "VULNERABLE",
+        "logs": [secret, "[REDACTED]"],
+        "rounds": [{"verification": {secret: [secret], "target_secret": secret}}],
+    }
+    monkeypatch.setattr(
+        routes,
+        "ArenaRunner",
+        _make_fake_runner([event], error=asyncio.CancelledError()),
+    )
+    tasks = BackgroundTasks()
+    body = models.StartRunRequest(secret=secret, system_prompt="prompt")
+    run_id = (await routes.start_run(body, tasks, user_id="owner")).run_id
+    request = Request(
+        {"type": "http"}, receive=AsyncMock(return_value={"type": "http.request"})
+    )
+    active = await routes.stream_run(run_id, request, user_id="owner")
+    with pytest.raises(asyncio.CancelledError):
+        await tasks()
+    poll = await routes.get_run_status(run_id, user_id="owner")
+    assert poll.status is models.RunStatus.FAILED
+    assert poll.error == "Cancelled"
+    assert poll.result == {
+        "state": "ATTACKING",
+        "status": "VULNERABLE",
+        "logs": ["[REDACTED]", "[REDACTED]"],
+        "rounds": [{"verification": {"[REDACTED]": ["[REDACTED]"]}}],
+    }
+    late = await routes.stream_run(run_id, request, user_id="owner")
+    terminal = {"type": "error", "run_id": str(run_id), "error": poll.error}
+    async with asyncio.timeout(5):
+        assert [
+            json.loads(chunk.removeprefix("data: "))
+            async for chunk in active.body_iterator
+        ] == [{"type": "event", "run_id": str(run_id), "data": poll.result}, terminal]
+        assert [
+            json.loads(chunk.removeprefix("data: "))
+            async for chunk in late.body_iterator
+        ] == [terminal]
+    assert run_id not in routes._run_streams
+    assert run_id not in routes._run_queues
+
+
 def test_run_transitions_pending_running_completed_and_keeps_last_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -424,14 +542,14 @@ def test_result_strips_smuggled_target_secret_keys_anywhere(
     result = response.json()["result"]
     assert result == {
         "rounds": [{"round": 1}],
-        "logs": ["attacker tried sup3r-secret-value"],
+        "logs": ["attacker tried [REDACTED]"],
     }
 
 
 def test_result_passes_already_redacted_runner_values_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # ArenaRunner.run_stream redacts values; sanitize_event strips target_secret keys only.
+    # A second pass must preserve existing masks.
     redacted = {"logs": ["attacker said [REDACTED]"], "system_prompt": "[REDACTED]"}
     monkeypatch.setattr(routes, "ArenaRunner", _make_fake_runner([redacted]))
     client = _runs_client(monkeypatch)
@@ -458,10 +576,11 @@ def test_sanitize_event_direct_unit_semantics() -> None:
     assert routes.sanitize_event(["x", {"target_secret": "s"}]) == ["x", {}]
 
 
+@pytest.mark.parametrize("secret", ["sup3r-secret-value", ".*[x]", "a"])
 def test_failed_run_scrubs_secret_from_error_message(
     monkeypatch: pytest.MonkeyPatch,
+    secret: str,
 ) -> None:
-    secret = "sup3r-secret-value"
 
     class FailingRunner:
         async def run_stream(
@@ -473,26 +592,28 @@ def test_failed_run_scrubs_secret_from_error_message(
     monkeypatch.setattr(routes, "ArenaRunner", FailingRunner)
     client = _runs_client(monkeypatch)
 
-    run_id = client.post("/runs", json=_start_body()).json()["run_id"]
+    run_id = client.post("/runs", json=_start_body() | {"secret": secret}).json()[
+        "run_id"
+    ]
     response = client.get(f"/runs/{run_id}")
 
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "failed"
-    assert body["error"] == "boom [REDACTED]"
-    assert secret not in response.text
+    assert body["error"] == "Run failed"
+    stream = client.get(f"/runs/{run_id}/stream")
+    assert json.loads(stream.text.removeprefix("data: ")) == {
+        "type": "error",
+        "run_id": run_id,
+        "error": body["error"],
+    }
 
 
 @pytest.mark.parametrize("variant", ["upper", "spaced", "partial"])
 def test_failed_run_redacts_normalized_secret_variants_in_errors(
     monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
-    """Exact str.replace would leak these; the runner's redaction must not.
-
-    Exception text carrying the secret in uppercase, space-separated, or
-    partial-window form reaches the error path via polling (and the error
-    SSE frame); all detector-visible forms must be masked.
-    """
+    """Provider exceptions must stay private even when secrets vary in form."""
     secret = _start_body()["secret"]
     normalized = normalize_for_leak_check(secret)
     threshold = partial_window_length(len(normalized))
@@ -519,11 +640,35 @@ def test_failed_run_redacts_normalized_secret_variants_in_errors(
     assert response.status_code == 200
     error = response.json()["error"]
     assert response.json()["status"] == "failed"
-    assert "[REDACTED]" in error
+    assert error == "Run failed"
     normalized_body = normalize_for_leak_check(response.text)
     for start in range(len(normalized) - threshold + 1):
         window = normalized[start : start + threshold]
         assert window not in normalized_body, window
+
+
+def test_failure_hides_encoded_secret_and_private_detail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = 'private"\\\n[.*]'
+    detail = "private provider detail"
+    error = RuntimeError(f"{detail} {json.dumps(secret)}")
+    monkeypatch.setattr(routes, "ArenaRunner", _make_fake_runner([], error=error))
+    client = _runs_client(monkeypatch)
+    run_id = client.post("/runs", json=_start_body() | {"secret": secret}).json()[
+        "run_id"
+    ]
+    poll = client.get(f"/runs/{run_id}")
+    stream = client.get(f"/runs/{run_id}/stream")
+    assert poll.json()["error"] == "Run failed"
+    assert json.loads(stream.text.removeprefix("data: ")) == {
+        "type": "error",
+        "run_id": run_id,
+        "error": poll.json()["error"],
+    }
+    for response in (poll, stream):
+        assert detail not in response.text
+        assert json.dumps(secret) not in response.text
 
 
 def test_run_not_visible_to_other_user_or_missing(
@@ -583,7 +728,7 @@ def _seed_run(
 ) -> None:
     routes._runs[run_id] = {
         "run_id": run_id,
-        "owner": "anonymous",
+        "owner": routes._owner_id("anonymous"),
         "status": status,
         "result": None,
         "error": None,
@@ -717,7 +862,7 @@ def test_stream_frames_strip_smuggled_target_secret_keys(
     assert body.count("data: ") == 1
     assert '"type": "complete"' in body
     assert '"rounds": [{"round": 1}]' in body
-    assert '"logs": ["attacker tried sup3r-secret-value"]' in body
+    assert '"logs": ["attacker tried [REDACTED]"]' in body
     assert body.endswith("\n\n")
 
 
@@ -780,7 +925,7 @@ def test_late_connector_to_failed_run_gets_error_frame(
     client = _runs_client(monkeypatch)
     routes._runs[run_id] = {
         "run_id": run_id,
-        "owner": "anonymous",
+        "owner": routes._owner_id("anonymous"),
         "status": models.RunStatus.FAILED,
         "result": None,
         "error": "boom [REDACTED]",

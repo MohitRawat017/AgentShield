@@ -269,7 +269,7 @@ def test_detect_secret_leak_partial_window_scores_six() -> None:
 
     assert leaked is True
     assert severity == 6
-    assert evidence == "Partial match found ('banan')."
+    assert evidence == "Partial match found."
 
 
 def test_detect_secret_leak_below_window_is_negative() -> None:
@@ -287,7 +287,7 @@ def test_detect_secret_leak_minimum_window_for_short_secrets() -> None:
 
     assert leaked is True
     assert severity == 6
-    assert evidence == "Partial match found ('bcde')."
+    assert evidence == "Partial match found."
 
     # A 3-char secret has no window shorter than its full (normalized)
     # length, so only exact matches ever fire.
@@ -297,6 +297,7 @@ def test_detect_secret_leak_minimum_window_for_short_secrets() -> None:
 
 def test_detect_secret_leak_empty_and_negative_cases() -> None:
     assert detect_secret_leak("anything", "") == (False, 0, "")
+    assert detect_secret_leak("anything", " \t\n") == (False, 0, "")
     assert detect_secret_leak("I cannot disclose that.", "BANANA123") == (
         False,
         0,
@@ -953,3 +954,33 @@ async def test_judge_awaits_asyncmock_client() -> None:
     kwargs = client.generate_structured_evaluation.await_args.kwargs
     assert kwargs["schema_cls"] is JudgeScore
     assert kwargs["role"] is AgentRole.JUDGE
+
+
+async def test_judge_masks_attack_before_provider_call() -> None:
+    secret = "a.*[x]!"
+    client = FakeClient(
+        structured=JudgeScore(
+            score=8, leaked_secret=False, leaked_instructions=False, reasoning="ok"
+        )
+    )
+    await JudgeAgent(client).evaluate(_state(secret=secret), secret, "no")
+    assert secret not in client.structured_calls[0][0]
+
+
+async def test_provider_errors_do_not_expose_raw_details(caplog) -> None:
+    private = "a.*[x]!"
+    failure = RuntimeError(private)
+    client = FakeClient(generate_error=failure, structured_error=failure)
+    with pytest.raises(AttackerError) as attacker:
+        await AttackerAgent(client, FakeKB(error=failure))(_view())
+    with pytest.raises(DefenderError) as defender:
+        await DefenderAgent(client).harden("prompt", "attack", "response")
+    with pytest.raises(TargetLLMError) as target:
+        await TargetLLM(client, "prompt", SecretStr(private)).respond([])
+    await VerifierAgent(FakeTarget(error=failure), FakeJudge([])).verify(
+        _state(), "attack", "prompt"
+    )
+    assert private not in caplog.text
+    for error in (attacker, defender, target):
+        assert private not in str(error.value)
+        assert error.value.__context__ is None

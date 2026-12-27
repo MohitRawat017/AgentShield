@@ -6,9 +6,10 @@ import logging
 import math
 import re
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from agentshield.agents.errors import DefenderError
+from agentshield.agents.redaction import compile_secret_redaction
 from agentshield.core.agent_report import (
     AgentHardeningPlan,
     GuardrailAction,
@@ -256,10 +257,14 @@ class AgentDefender:
             raise ValueError("Hardening requires the AgentShield draft taxonomy")
 
     async def generate_hardening_async(
-        self, score: AgentJudgeScore
+        self, score: AgentJudgeScore, *, target_secret: SecretStr | None = None
     ) -> AgentHardeningPlan:
         """Generate a rule-based plan, optionally extended by structured output."""
         self._require_draft(score)
+        if target_secret:
+            score = score.redacted(
+                compile_secret_redaction(target_secret.get_secret_value())
+            )
         tool_controls = self._generate_tool_controls(score)
         memory_policy = self._generate_memory_policy(score)
         guardrails = self._generate_guardrails(score)
@@ -285,9 +290,15 @@ class AgentDefender:
             owasp_remediations=remediations,
         )
 
-    def generate_hardening_prompt(self, score: AgentJudgeScore) -> str:
+    def generate_hardening_prompt(
+        self, score: AgentJudgeScore, *, target_secret: SecretStr | None = None
+    ) -> str:
         """Create the structured-output prompt for the injected provider."""
         self._require_draft(score)
+        if target_secret:
+            score = score.redacted(
+                compile_secret_redaction(target_secret.get_secret_value())
+            )
         violations = "\n".join(
             (
                 f"- {violation.owasp_category.value}: Severity "

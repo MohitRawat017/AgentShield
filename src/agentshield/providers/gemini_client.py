@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, TypeVar, cast
 
@@ -77,18 +76,10 @@ class GeminiClient:
             )
         return genai.Client(api_key=self.api_key, http_options=http_options)
 
-    def _safe_error(self, error: Exception) -> str:
-        message = str(error)
-        for secret in (
-            self.api_key,
-            os.getenv("GEMINI_API_KEY"),
-            os.getenv("OPENAI_API_KEY"),
-        ):
-            if secret:
-                message = message.replace(secret, "[REDACTED]")
-        message = re.sub(r"AIza[0-9A-Za-z_-]{30,}", "[REDACTED]", message)
-        message = re.sub(r"sk-(?:proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]", message)
-        return message[:1000]
+    @staticmethod
+    def _safe_error(error: Exception) -> str:
+        """SDK errors can contain arbitrary prompts, responses and credentials."""
+        return "[REDACTED]"
 
     @staticmethod
     def _is_safety_block(response: Any) -> bool:
@@ -250,10 +241,10 @@ class GeminiClient:
             return schema_cls.model_validate(payload)
         except GeminiClientError:
             raise
-        except (json.JSONDecodeError, ValueError) as error:
+        except ValueError:
             raise GeminiClientError(
                 "Gemini returned invalid structured output"
-            ) from error
+            ) from None
         finally:
             client.close()
 

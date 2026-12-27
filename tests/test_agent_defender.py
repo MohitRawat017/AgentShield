@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from agentshield.agents.agent_defender import (
     DEFAULT_MAX_VALUE_SIZE,
@@ -363,3 +363,13 @@ async def test_defender_rejects_foreign_scores_before_planning_or_provider_calls
     with pytest.raises(ValueError, match="taxonomy"):
         await defender.generate_hardening_async(score)
     assert client.calls == 0
+
+
+def test_hardening_prompt_masks_punctuation_before_rendering() -> None:
+    secret = "key*_[42]!"
+    score = assessment(tool_details=secret)
+    prompt = AgentDefender().generate_hardening_prompt(
+        score, target_secret=SecretStr(secret)
+    )
+    assert secret not in prompt
+    assert "[REDACTED]" in prompt

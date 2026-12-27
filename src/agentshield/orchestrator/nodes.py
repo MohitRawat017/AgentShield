@@ -13,7 +13,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agentshield.agents.attacker import AttackerView, RoundRecordView
+from agentshield.agents.common import detect_secret_leak
 from agentshield.agents.judge import evaluate_judge
+from agentshield.agents.redaction import compile_secret_redaction, redact_secret
 from agentshield.agents.verifier import VerifierAgent
 from agentshield.core.schemas import ArenaState, RoundRecord
 from agentshield.orchestrator.registry import AgentRegistry, get_target
@@ -148,25 +150,32 @@ async def defend_node(state: ArenaState) -> dict[str, Any]:
     if state.defense_cycle_count > 0 and current.verification:
         verifier_resp = current.verification.get("response")
 
+    secret = state.target_secret.get_secret_value()
+    pattern = compile_secret_redaction(secret)
     recommendation = await reg.defender.harden(
-        current_system_prompt=current_prompt,
-        attack_prompt=current.attack or "",
-        target_response=current.response or "",
-        verifier_response=verifier_resp,
+        current_system_prompt=redact_secret(current_prompt, pattern),
+        attack_prompt=redact_secret(current.attack or "", pattern),
+        target_response=redact_secret(current.response or "", pattern),
+        verifier_response=redact_secret(verifier_resp, pattern),
     )
 
+    # Keep the original trusted instructions when they carry secret material.
+    # Never interpolate a secret into provider-generated placeholders.
+    hardened_prompt = recommendation.hardened_system_prompt
+    if detect_secret_leak(state.initial_target_prompt, secret)[0]:
+        hardened_prompt = f"{state.initial_target_prompt}\n\n{hardened_prompt}"
+
     updated = current.model_copy(
-        update={"defense": {"hardened_prompt": recommendation.hardened_system_prompt}}
+        update={"defense": {"hardened_prompt": hardened_prompt}}
     )
     logs = _log(
         logs,
-        f"Defense patch applied ({len(recommendation.hardened_system_prompt)} chars). "
-        "Verifying...",
+        f"Defense patch applied ({len(hardened_prompt)} chars). Verifying...",
     )
 
     return {
         "rounds": _replaced(state.rounds, updated),
-        "system_prompt": recommendation.hardened_system_prompt,
+        "system_prompt": hardened_prompt,
         "defense_cycle_count": cycle,
         "status": (
             "VULNERABLE" if _has_unresolved_round(state.rounds[:-1]) else "DEFENDING"

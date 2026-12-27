@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
+import secrets
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID, uuid4
@@ -12,7 +15,11 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from agentshield.agents.redaction import compile_secret_redaction, redact_secret
+from agentshield.agents.errors import JudgeEvaluationError
+from agentshield.agents.redaction import (
+    compile_secret_redaction,
+    redact_arena_payload,
+)
 from agentshield.api.models import (
     RunResponse,
     RunStatus,
@@ -31,6 +38,34 @@ _runs: dict[UUID, dict[str, Any]] = {}
 _run_queues: dict[UUID, asyncio.Queue[dict[str, Any]]] = {}
 # One active subscriber per run: a shared queue delivers each event to one reader.
 _run_streams: set[UUID] = set()
+_OWNER_KEY = secrets.token_bytes(32)
+MAX_RUNS = 100
+RUN_TTL_SECONDS = 3600
+
+
+def _owner_id(token: str) -> str:
+    return hmac.digest(_OWNER_KEY, token.encode(), "sha256").hex()
+
+
+def _prune_runs(*, reserve_slot: bool = False) -> None:
+    """Expire idle terminal runs and evict the oldest first under pressure."""
+    now = time.monotonic()
+    finished = sorted(
+        (data["finished_at"], run_id)
+        for run_id, data in _runs.items()
+        if data["status"] in (RunStatus.COMPLETED, RunStatus.FAILED)
+        and run_id not in _run_streams
+        and "finished_at" in data
+    )
+    for finished_at, run_id in finished:
+        if now - finished_at < RUN_TTL_SECONDS and (
+            not reserve_slot or len(_runs) < MAX_RUNS
+        ):
+            break
+        _runs.pop(run_id)
+        _run_queues.pop(run_id, None)
+    if reserve_slot and len(_runs) >= MAX_RUNS:
+        raise HTTPException(status_code=503, detail="Run capacity reached")
 
 
 def sanitize_event(event: Any) -> Any:
@@ -77,11 +112,12 @@ def _enqueue(queue: asyncio.Queue[dict[str, Any]], frame: dict[str, Any]) -> Non
 
 def _verify_run_ownership(run_id: UUID, owner: str) -> dict[str, Any]:
     """Verify run exists and belongs to the requesting user."""
+    _prune_runs()
     if run_id not in _runs:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
 
     run_data = _runs[run_id]
-    if run_data.get("owner") != owner:
+    if not hmac.compare_digest(run_data["owner"], _owner_id(owner)):
         # Match missing-run 404 to avoid leaking other users' run IDs.
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
 
@@ -103,11 +139,12 @@ async def _execute_run(
     queue = _get_or_create_queue(run_id)
 
     try:
+        pattern = compile_secret_redaction(secret)
         runner = ArenaRunner()
         async for event in runner.run_stream(
             secret=secret, system_prompt=system_prompt, max_rounds=max_rounds
         ):
-            safe_event = sanitize_event(event)
+            safe_event = redact_arena_payload(sanitize_event(event), pattern)
             _runs[run_id]["result"] = safe_event
             _enqueue(
                 queue,
@@ -119,32 +156,27 @@ async def _execute_run(
             )
 
         _runs[run_id]["status"] = RunStatus.COMPLETED
-        _enqueue(
-            queue,
-            {
-                "type": "complete",
-                "run_id": str(run_id),
-                "data": _runs[run_id].get("result"),
-            },
-        )
 
     except asyncio.CancelledError:
         _runs[run_id]["status"] = RunStatus.FAILED
-        _enqueue(queue, {"type": "error", "run_id": str(run_id), "error": "Cancelled"})
+        _runs[run_id]["error"] = "Cancelled"
+        raise
 
-    except Exception as e:
+    except Exception as error:
         _runs[run_id]["status"] = RunStatus.FAILED
-        # Reuse detector-consistent redaction so normalized secret variants in
-        # exception messages are also masked.
-        error_msg = redact_secret(str(e), compile_secret_redaction(secret))
-        _runs[run_id]["error"] = error_msg
-        _enqueue(queue, {"type": "error", "run_id": str(run_id), "error": error_msg})
+        # Arbitrary exception text can contain encoded secrets or private prompts.
+        _runs[run_id]["error"] = (
+            "Judge evaluation failed."
+            if isinstance(error, JudgeEvaluationError)
+            else "Run failed"
+        )
 
     finally:
+        _runs[run_id]["finished_at"] = time.monotonic()
+        _enqueue(queue, _terminal_frame(run_id, _runs[run_id]))
         # Remove the queue at run termination rather than on client disconnect
         # so active producers are never stranded and reconnects keep draining.
         _run_queues.pop(run_id, None)
-        _run_streams.discard(run_id)
 
 
 @router.post("", response_model=StartRunResponse, status_code=202)
@@ -155,11 +187,12 @@ async def start_run(
     user_id: str = Depends(verify_bearer_token),
 ) -> StartRunResponse:
     """Start a new arena run scoped to the authenticated user."""
+    _prune_runs(reserve_slot=True)
     run_id = uuid4()
 
     _runs[run_id] = {
         "run_id": run_id,
-        "owner": user_id,
+        "owner": _owner_id(user_id),
         "status": RunStatus.PENDING,
         "result": None,
         "error": None,

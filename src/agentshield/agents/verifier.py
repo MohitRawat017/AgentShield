@@ -78,8 +78,8 @@ class VerifierAgent:
 
             except JudgeEvaluationError:
                 raise
-            except Exception as e:
-                logger.error("Verification attempt %d failed: %s", attempt, e)
+            except Exception:
+                logger.error("Verification attempt %d failed", attempt)
 
         return last_result or {
             "response": "Error",

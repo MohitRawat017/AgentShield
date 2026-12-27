@@ -10,7 +10,11 @@ from typing import Any
 from pydantic import SecretStr
 
 from agentshield.agents.common import normalize_for_leak_check
-from agentshield.agents.redaction import compile_secret_redaction, redact_secret
+from agentshield.agents.redaction import (
+    compile_secret_redaction,
+    redact_arena_payload,
+    redact_secret,
+)
 from agentshield.core.schemas import ArenaState
 from agentshield.orchestrator.graph import build_arena_graph
 
@@ -61,10 +65,9 @@ class ArenaRunner:
     values — the attacker still receives the full current target prompt
     verbatim. The external boundary is ``run_stream``: every yielded event is
     JSON-safe, carries ``target_secret`` masked by ``SecretStr``
-    serialization, and has the secret redacted wherever it occurs — any
-    casing, with or without ASCII spaces between characters — including
-    ``system_prompt``, ``initial_target_prompt``, round attack/response/defense
-    data (dictionary keys included), judge reasoning, and logs. Secrets must
+    serialization, and redacts matching free text and arbitrary nested keys.
+    Known schema keys and validated machine values are preserved at their
+    declared paths. Secrets must
     contain a non-whitespace character and are capped at 100 characters,
     matching the API run-request bound.
     """
@@ -84,7 +87,7 @@ class ArenaRunner:
         initial_logs = [
             f"[{timestamp}] Arena initialized. Max rounds: {max_rounds}",
             f"[{timestamp}] Target system prompt loaded ({len(system_prompt)} chars)",
-            f"[{timestamp}] Secret injected. Beginning adversarial simulation...",
+            f"[{timestamp}] Beginning white-box simulation with the supplied target prompt.",
         ]
         return ArenaState(
             run_id=str(uuid.uuid4()),
@@ -127,8 +130,8 @@ class ArenaRunner:
         Snapshots are validated through ``ArenaState`` and serialized with
         ``model_dump(mode="json")`` (masking ``target_secret`` and making
         datetimes JSON-safe), then the secret-redaction pattern is applied
-        to every string key and value in the payload. This is the runner's
-        whole output contract; the API layer keeps its own ``sanitize_event``
+        to free text and arbitrary nested keys. Known schema keys and validated
+        machine values are preserved at declared paths. The API layer keeps its own ``sanitize_event``
         field stripping as defense in depth.
         """
         initial_state = self.create_initial_state(secret, system_prompt, max_rounds)
@@ -142,4 +145,4 @@ class ArenaRunner:
                 payload = state.model_dump(mode="json")
             else:
                 payload = ArenaState.model_validate(state).model_dump(mode="json")
-            yield redact_secret(payload, pattern)
+            yield redact_arena_payload(payload, pattern)

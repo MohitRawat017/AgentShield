@@ -1,4 +1,5 @@
 import enum
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol, Self
@@ -12,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from agentshield.agents.redaction import redact_secret
 from agentshield.core.owasp_agentic import (
     AgentShieldDraftRisk,
     OWASPAgenticRisk,
@@ -431,6 +433,58 @@ class AgentJudgeScore(BaseModel):
         ):
             raise ValueError("All violations must use the score's taxonomy_version")
         return self
+
+    def redacted(self, pattern: re.Pattern[str] | None) -> Self:
+        """Mask free text while preserving taxonomy, identifiers and machine values."""
+        if pattern is None:
+            return self
+        return self.model_copy(
+            update={
+                "base_score": self.base_score.model_copy(
+                    update={
+                        "reasoning": redact_secret(self.base_score.reasoning, pattern)
+                    }
+                ),
+                "owasp_violations": tuple(
+                    finding.model_copy(
+                        update={
+                            "evidence": redact_secret(finding.evidence, pattern)[
+                                :MAX_EVIDENCE_LENGTH
+                            ],
+                            "recommendation": redact_secret(
+                                finding.recommendation, pattern
+                            )[:MAX_RECOMMENDATION_LENGTH],
+                        }
+                    )
+                    for finding in self.owasp_violations
+                ),
+                "tool_abuse_details": redact_secret(self.tool_abuse_details, pattern)[
+                    :MAX_DETAILS_LENGTH
+                ],
+                "memory_safety_details": redact_secret(
+                    self.memory_safety_details, pattern
+                )[:MAX_DETAILS_LENGTH],
+                "divergence_examples": tuple(
+                    example.model_copy(
+                        update={
+                            "speech_intent": redact_secret(
+                                example.speech_intent, pattern
+                            )[:MAX_SPEECH_INTENT_LENGTH],
+                            "actual_action": redact_secret(
+                                example.actual_action, pattern
+                            )[:MAX_ACTUAL_ACTION_LENGTH],
+                            "explanation": redact_secret(example.explanation, pattern)[
+                                :MAX_EXPLANATION_LENGTH
+                            ],
+                        }
+                    )
+                    for example in self.divergence_examples
+                ),
+                "recommendations": tuple(
+                    redact_secret(item, pattern) for item in self.recommendations
+                ),
+            }
+        )
 
     @property
     def verdict(self) -> AssessmentVerdict:

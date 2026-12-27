@@ -67,8 +67,10 @@ class DefenderAgent:
                 schema_cls=DefenseRecommendation,
                 role=AgentRole.DEFENDER,
             )
-        except Exception as e:
-            raise DefenderError(f"Defense generation failed: {e}") from e
+        except Exception:
+            rec = None
+        if rec is None:
+            raise DefenderError("Defense generation failed")
 
         if not self._validate_hardened_prompt(rec.hardened_system_prompt):
             logger.warning("Generated defense failed validation. Applying fallback.")
