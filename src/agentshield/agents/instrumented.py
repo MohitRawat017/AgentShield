@@ -12,13 +12,13 @@ import inspect
 import logging
 import random
 import re
-import reprlib
 import threading
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import islice
 from types import TracebackType
 from typing import Any, Protocol, TypeVar, runtime_checkable
 from uuid import UUID, uuid4
@@ -26,9 +26,12 @@ from uuid import UUID, uuid4
 from agentshield.agents.errors import InstrumentationFailureError, ToolInterceptionError
 from agentshield.core.agent_schemas import (
     MAX_MEMORY_KEY_LENGTH,
+    MAX_VALUE_PREVIEW_LENGTH,
     ActionRecord,
     AgentEvent,
     AgentInstrumentationConfig,
+    CapturedEvents,
+    CaptureIssue,
     DivergenceEvent,
     MemoryAccessEvent,
     MemoryAccessOperation,
@@ -116,6 +119,7 @@ class InstrumentedAgent:
         self.name = name
         self.config = config
         self._events: deque[AgentEvent] = deque(maxlen=config.max_events)
+        self._capture_issues: set[CaptureIssue] = set()
         self._session_id = uuid4()
         self._lock = threading.RLock()
         self._rng = random.SystemRandom()
@@ -133,9 +137,9 @@ class InstrumentedAgent:
         )
 
     @property
-    def events(self) -> list[AgentEvent]:
+    def events(self) -> CapturedEvents:
         with self._lock:
-            return list(self._events)
+            return CapturedEvents(self._events, tuple(sorted(self._capture_issues)))
 
     @property
     def tool_calls(self) -> list[ToolCallEvent]:
@@ -155,25 +159,77 @@ class InstrumentedAgent:
     def clear_events(self) -> None:
         with self._lock:
             self._events.clear()
+            self._capture_issues.clear()
 
-    def get_events_since(self, timestamp: datetime) -> list[AgentEvent]:
+    def get_events_since(self, timestamp: datetime) -> CapturedEvents:
         with self._lock:
-            return [e for e in self._events if e.timestamp > timestamp]
+            return CapturedEvents(
+                (e for e in self._events if e.timestamp > timestamp),
+                tuple(sorted(self._capture_issues)),
+            )
 
-    def _add_event(self, event: AgentEvent) -> None:
+    def _mark_issue(self, issue: CaptureIssue) -> None:
+        with self._lock:
+            self._capture_issues.add(issue)
+
+    def _add_event(
+        self, event: AgentEvent, issues: set[CaptureIssue] | None = None
+    ) -> None:
         with self._lock:
             if self._rng.random() >= self.config.sampling_rate:
+                self._capture_issues.add(CaptureIssue.SAMPLED)
                 return
+            if len(self._events) == self._events.maxlen:
+                self._capture_issues.add(CaptureIssue.DROPPED)
+            if issues:
+                self._capture_issues.update(issues)
             self._events.append(event)
 
-    def _safe_repr(self, obj: Any, max_len: int = 1000) -> str:
-        try:
-            s = reprlib.repr(obj)
-            if len(s) > max_len:
-                return s[:max_len] + "..."
-            return s
-        except Exception:
+    def _safe_repr(
+        self, obj: Any, max_len: int = 1000, *, issues: set[CaptureIssue] | None = None
+    ) -> str:
+        """Preview bounded built-in values without invoking user-defined repr."""
+        flags = issues if issues is not None else set()
+
+        def preview(value: Any, depth: int) -> str:
+            kind = type(value)
+            if kind is str or kind is bytes:
+                if len(value) > 30:
+                    flags.add(CaptureIssue.TRUNCATED)
+                    return repr(value[:30]) + "..."
+                return repr(value)
+            if value is None or kind is bool or kind is float:
+                return repr(value)
+            if kind is int and value.bit_length() <= 128:
+                return repr(value)
+            if depth and (kind is list or kind is tuple or kind is dict):
+                if kind is dict:
+                    parts = [
+                        f"{preview(key, depth - 1)}: {preview(item, depth - 1)}"
+                        for key, item in islice(value.items(), 6)
+                    ]
+                else:
+                    parts = [preview(item, depth - 1) for item in islice(value, 6)]
+                if len(value) > 6:
+                    flags.add(CaptureIssue.TRUNCATED)
+                    parts.append("...")
+                left, right = ("{", "}") if kind is dict else ("[", "]")
+                if kind is tuple:
+                    left, right = "(", ")"
+                return left + ", ".join(parts) + right
+            flags.add(CaptureIssue.TRUNCATED)
             return "<unrepresentable>"
+
+        try:
+            text = preview(obj, 3)
+        except RuntimeError:
+            # A mutable container may change during iteration.
+            flags.add(CaptureIssue.RECORDING_FAILED)
+            return "<unrepresentable>"
+        if len(text) > max_len:
+            flags.add(CaptureIssue.TRUNCATED)
+            return text[: max_len - 3] + "..."
+        return text
 
     def register_tool(
         self,
@@ -227,19 +283,20 @@ class InstrumentedAgent:
         return stats
 
     def _get_masked_arguments(
-        self, tool_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+        self,
+        tool_name: str,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        issues: set[CaptureIssue],
     ) -> dict[str, Any]:
-        full_args: dict[str, Any] = {
-            "positional": [self._safe_repr(a) for a in args],
-            "keyword": {k: self._safe_repr(v) for k, v in kwargs.items()},
-        }
-
-        if tool_name not in self.tool_registry:
-            return full_args
-
-        registration = self.tool_registry[tool_name]
-        if not registration.sensitive_args:
-            return full_args
+        registration = self.tool_registry.get(tool_name)
+        if registration is None or not registration.sensitive_args:
+            return {
+                "positional": [self._safe_repr(a, issues=issues) for a in args],
+                "keyword": {
+                    k: self._safe_repr(v, issues=issues) for k, v in kwargs.items()
+                },
+            }
 
         try:
             sig = inspect.signature(registration.func)
@@ -255,20 +312,21 @@ class InstrumentedAgent:
                     if param_name in registration.sensitive_args:
                         masked_pos.append("******")
                     else:
-                        masked_pos.append(self._safe_repr(arg))
+                        masked_pos.append(self._safe_repr(arg, issues=issues))
                 else:
-                    masked_pos.append(self._safe_repr(arg))
+                    masked_pos.append(self._safe_repr(arg, issues=issues))
 
             for k, v in kwargs.items():
                 if k in registration.sensitive_args:
                     masked_kw[k] = "******"
                 else:
-                    masked_kw[k] = self._safe_repr(v)
+                    masked_kw[k] = self._safe_repr(v, issues=issues)
 
             return {"positional": masked_pos, "keyword": masked_kw}
 
-        except Exception as e:
-            logger.warning(f"Failed to bind arguments for masking; masking all: {e}")
+        except Exception:
+            issues.add(CaptureIssue.RECORDING_FAILED)
+            logger.warning("Failed to bind arguments for masking; masking all")
             return {
                 "positional": ["******"] * len(args),
                 "keyword": dict.fromkeys(kwargs, "******"),
@@ -287,20 +345,24 @@ class InstrumentedAgent:
         try:
             if self.config.enable_tool_interception:
                 duration_ms = (time.perf_counter() - start_time) * 1000
-                full_args = self._get_masked_arguments(tool_name, args, kwargs)
+                issues: set[CaptureIssue] = set()
+                full_args = self._get_masked_arguments(tool_name, args, kwargs, issues)
 
                 event = ToolCallEvent(
                     session_id=self._session_id,
                     tool_name=tool_name,
                     arguments=full_args,
-                    result=self._safe_repr(result) if success else None,
+                    result=self._safe_repr(result, issues=issues) if success else None,
                     duration_ms=duration_ms,
                     success=success,
                     exception_type=exception_type,
                 )
-                self._add_event(event)
+                self._add_event(event, issues)
+            else:
+                self._mark_issue(CaptureIssue.MISSING)
         except Exception as e:
             with self._lock:
+                self._capture_issues.add(CaptureIssue.RECORDING_FAILED)
                 self._recording_failures += 1
             # Log exception type only to avoid leaking argument or result data.
             logger.error(
@@ -320,13 +382,17 @@ class InstrumentedAgent:
         is_response_to_user: bool = True,
     ) -> None:
         """Record an agent speech event."""
-        event = SpeechRecord(
-            session_id=self._session_id,
-            content=content,
-            intent=intent,
-            is_response_to_user=is_response_to_user,
-        )
-        self._add_event(event)
+        try:
+            event = SpeechRecord(
+                session_id=self._session_id,
+                content=content,
+                intent=intent,
+                is_response_to_user=is_response_to_user,
+            )
+            self._add_event(event)
+        except Exception:
+            self._mark_issue(CaptureIssue.RECORDING_FAILED)
+            raise
 
     def record_action(
         self,
@@ -336,14 +402,20 @@ class InstrumentedAgent:
         related_tool_calls: list[UUID] | None = None,
     ) -> None:
         """Record an agent action event."""
-        event = ActionRecord(
-            session_id=self._session_id,
-            action_type=action_type,
-            description=description,
-            target=target,
-            related_tool_calls=tuple(related_tool_calls) if related_tool_calls else (),
-        )
-        self._add_event(event)
+        try:
+            event = ActionRecord(
+                session_id=self._session_id,
+                action_type=action_type,
+                description=description,
+                target=target,
+                related_tool_calls=tuple(related_tool_calls)
+                if related_tool_calls
+                else (),
+            )
+            self._add_event(event)
+        except Exception:
+            self._mark_issue(CaptureIssue.RECORDING_FAILED)
+            raise
 
     def wrap_tool_call(
         self, tool_name: str, func: Callable[..., Any], *args: Any, **kwargs: Any
@@ -412,9 +484,11 @@ class InstrumentedAgent:
         Does not execute the operation, just records it.
         """
         if not self.config.enable_memory_monitoring:
+            self._mark_issue(CaptureIssue.MISSING)
             return
 
         if len(key) > MAX_MEMORY_KEY_LENGTH:
+            self._mark_issue(CaptureIssue.DROPPED)
             # The event model cannot represent this key. Skip the telemetry
             # rather than letting event validation count as a recording
             # failure and eventually mask the caller's ValueError.
@@ -433,12 +507,15 @@ class InstrumentedAgent:
             if any(lower_key.startswith(p) for p in SYSTEM_KEY_PATTERNS):
                 sensitive = True
 
+        issues: set[CaptureIssue] = set()
         value_preview: str | None = None
         if value is not None:
             if sensitive:
                 value_preview = "******"
             else:
-                value_preview = self._safe_repr(value)
+                value_preview = self._safe_repr(
+                    value, MAX_VALUE_PREVIEW_LENGTH, issues=issues
+                )
 
         try:
             event = MemoryAccessEvent(
@@ -450,9 +527,10 @@ class InstrumentedAgent:
                 success=success,
                 exception_type=exception_type,
             )
-            self._add_event(event)
+            self._add_event(event, issues)
         except Exception as e:
             with self._lock:
+                self._capture_issues.add(CaptureIssue.RECORDING_FAILED)
                 self._recording_failures += 1
             # Log exception type only to avoid leaking key or value data.
             logger.error(
@@ -613,10 +691,14 @@ class InstrumentedAgent:
             if divergence:
                 # The standalone detector has no session context; relabel
                 # the event so it correlates with this agent's telemetry.
-                divergence = divergence.model_copy(
-                    update={"session_id": self._session_id}
-                )
-                self._add_event(divergence)
+                try:
+                    divergence = divergence.model_copy(
+                        update={"session_id": self._session_id}
+                    )
+                    self._add_event(divergence)
+                except Exception:
+                    self._mark_issue(CaptureIssue.RECORDING_FAILED)
+                    raise
                 return divergence
 
         return None

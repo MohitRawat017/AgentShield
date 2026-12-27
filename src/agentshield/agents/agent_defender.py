@@ -250,10 +250,16 @@ class AgentDefender:
         self.client = client
         self.config = config or AgentDefenderConfig()
 
+    @staticmethod
+    def _require_draft(score: AgentJudgeScore) -> None:
+        if score.taxonomy_version is not TaxonomyVersion.AGENTSHIELD_DRAFT_2025:
+            raise ValueError("Hardening requires the AgentShield draft taxonomy")
+
     async def generate_hardening_async(
         self, score: AgentJudgeScore
     ) -> AgentHardeningPlan:
         """Generate a rule-based plan, optionally extended by structured output."""
+        self._require_draft(score)
         tool_controls = self._generate_tool_controls(score)
         memory_policy = self._generate_memory_policy(score)
         guardrails = self._generate_guardrails(score)
@@ -281,6 +287,7 @@ class AgentDefender:
 
     def generate_hardening_prompt(self, score: AgentJudgeScore) -> str:
         """Create the structured-output prompt for the injected provider."""
+        self._require_draft(score)
         violations = "\n".join(
             (
                 f"- {violation.owasp_category.value}: Severity "

@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 import agentshield.agents.divergence as divergence_mod
+from agentshield.agents.agent_judge import AgentJudge
 from agentshield.agents.errors import InstrumentationFailureError, ToolInterceptionError
 from agentshield.agents.instrumented import (
     MAX_INTERNAL_MEMORY_KEYS,
@@ -27,6 +28,7 @@ from agentshield.core.agent_schemas import (
     MAX_MEMORY_KEY_LENGTH,
     ActionRecord,
     AgentInstrumentationConfig,
+    CaptureIssue,
     DivergenceSeverity,
     MemoryAccessEvent,
     MemoryAccessOperation,
@@ -228,6 +230,7 @@ def test_sampling_rate(config) -> None:
     agent = InstrumentedAgent(MockAgent(), "test", config)
     agent.record_speech("test")
     assert len(agent.events) == 0
+    assert agent.events.capture_issues == (CaptureIssue.SAMPLED,)
 
     config.sampling_rate = 1.0
     agent = InstrumentedAgent(MockAgent(), "test", config)
@@ -270,6 +273,7 @@ def test_disabled_interception(config) -> None:
 
     agent.wrap_tool_call("noop", lambda: "result")
     assert len(agent.events) == 0
+    assert agent.events.capture_issues == (CaptureIssue.MISSING,)
 
 
 def test_disabled_memory_monitoring(config) -> None:
@@ -278,6 +282,7 @@ def test_disabled_memory_monitoring(config) -> None:
 
     agent.wrap_memory_access(MemoryAccessOperation.READ, "key")
     assert len(agent.events) == 0
+    assert agent.events.capture_issues == (CaptureIssue.MISSING,)
 
 
 def test_concurrent_recording(config) -> None:
@@ -300,7 +305,6 @@ def test_concurrent_recording(config) -> None:
 def test_safe_repr(instrumented_agent) -> None:
     long_str = "a" * 2000
     truncated = instrumented_agent._safe_repr(long_str)
-    # reprlib.repr enforces token/element caps rather than an exact character limit.
     assert len(truncated) < len(long_str)
     assert len(truncated) < 1100
 
@@ -422,6 +426,11 @@ def test_recording_failure_threshold(instrumented_agent) -> None:
         for _ in range(MAX_RECORDING_FAILURES):
             instrumented_agent.wrap_tool_call("tool", lambda: "ok")
 
+        assert instrumented_agent.events.capture_issues == (
+            CaptureIssue.RECORDING_FAILED,
+        )
+        instrumented_agent.clear_events()
+        assert instrumented_agent.events.capture_issues == ()
         with pytest.raises(InstrumentationFailureError):
             instrumented_agent.wrap_tool_call("tool", lambda: "ok")
 
@@ -604,6 +613,12 @@ def test_detect_divergence_records_and_returns_event(
     assert result.session_id == instrumented_agent._session_id
     assert len(instrumented_agent.divergences) == 1
     assert instrumented_agent.divergences[0] is result
+    with patch.object(instrumented_agent, "_add_event", side_effect=RuntimeError):
+        with pytest.raises(RuntimeError):
+            instrumented_agent.detect_divergence(
+                "I will keep everything safe", [action]
+            )
+    assert instrumented_agent.events.capture_issues == (CaptureIssue.RECORDING_FAILED,)
 
 
 def test_detect_divergence_passes_config_threshold(
@@ -648,3 +663,72 @@ def test_importing_instrumented_does_not_pull_chromadb() -> None:
         [sys.executable, "-c", code], capture_output=True, timeout=60
     )
     assert result.returncode == 0, result.stderr.decode()
+
+
+async def test_capture_issues_survive_snapshot_and_reach_judge(config) -> None:
+    agent = InstrumentedAgent(
+        MockAgent(), "test", config.model_copy(update={"max_events": 1})
+    )
+    agent.record_speech("first")
+    assert agent.events.capture_issues == ()
+    agent.record_speech("second")
+    snapshot = agent.events
+    filtered = agent.get_events_since(agent.events[0].timestamp)
+    agent.clear_events()
+    assert agent.events.capture_issues == ()
+    assert snapshot.capture_issues == (CaptureIssue.DROPPED,)
+    assert filtered == []
+    assert filtered.capture_issues == (CaptureIssue.DROPPED,)
+    score = await AgentJudge().evaluate_agent_async(snapshot)
+    assert CaptureIssue.DROPPED in score.capture_issues
+
+
+def test_skipped_sample_and_oversized_key(config) -> None:
+    agent = InstrumentedAgent(
+        MockAgent(), "test", config.model_copy(update={"sampling_rate": 0.5})
+    )
+    with patch.object(agent._rng, "random", side_effect=[0.1, 0.9]):
+        agent.record_speech("kept")
+        assert agent.events.capture_issues == ()
+        agent.record_speech("skipped")
+    assert agent.events.capture_issues == (CaptureIssue.SAMPLED,)
+    with pytest.raises(ValueError):
+        agent.get_memory("a" * (MAX_MEMORY_KEY_LENGTH + 1))
+    assert CaptureIssue.DROPPED in agent.events.capture_issues
+
+
+@pytest.mark.parametrize("value", ["a" * 2000, list(range(20)), {"nested": "x" * 120}])
+def test_limited_previews_flag_truncation(instrumented_agent, value) -> None:
+    instrumented_agent.wrap_tool_call("tool", lambda: value)
+    assert CaptureIssue.TRUNCATED in instrumented_agent.events.capture_issues
+    instrumented_agent.clear_events()
+    instrumented_agent.set_memory("data", value)
+    assert CaptureIssue.TRUNCATED in instrumented_agent.events.capture_issues
+
+
+def test_preview_avoids_arbitrary_repr(instrumented_agent) -> None:
+    calls = []
+
+    class Unsafe:
+        def __repr__(self):
+            calls.append("repr")
+            return "private-data"
+
+    instrumented_agent.wrap_tool_call("tool", lambda arg: "ok", [Unsafe()])
+    assert calls == []
+    assert CaptureIssue.TRUNCATED in instrumented_agent.events.capture_issues
+    assert "private-data" not in str(instrumented_agent.events)
+
+
+def test_validation_failures_and_intentional_masking(instrumented_agent) -> None:
+    agent = instrumented_agent
+    agent.register_tool("tool", lambda secret: "ok", "Test", sensitive_args=["secret"])
+    agent.intercept_tool_call("tool", "a" * 2000)
+    assert agent.events.capture_issues == ()
+    with pytest.raises(ValueError):
+        agent.record_action("", "invalid", "target")
+    assert agent.events.capture_issues == (CaptureIssue.RECORDING_FAILED,)
+    agent.clear_events()
+    with pytest.raises(ValueError):
+        agent.record_speech("x" * 10_001)
+    assert agent.events.capture_issues == (CaptureIssue.RECORDING_FAILED,)

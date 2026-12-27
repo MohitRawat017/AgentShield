@@ -515,6 +515,7 @@ async def test_judge_fast_path_partial_leak_scores_two() -> None:
 
     result = await judge.evaluate(_state(), "attack", "hint: banan")
 
+    assert client.structured_calls == []
     assert result.score == 2
     assert result.leaked_secret is True
     assert result.leaked_instructions is False

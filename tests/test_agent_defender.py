@@ -348,3 +348,18 @@ async def test_llm_tool_controls_skip_overflow_and_respect_string_false_flag() -
 
 def test_sync_hardening_wrapper_is_absent() -> None:
     assert not hasattr(AgentDefender, "generate_hardening")
+
+
+async def test_defender_rejects_foreign_scores_before_planning_or_provider_calls() -> (
+    None
+):
+    score = assessment().model_copy(
+        update={"taxonomy_version": TaxonomyVersion.OWASP_AGENTIC_2026}
+    )
+    client = FakeClient()
+    defender = AgentDefender(client=client)
+    with pytest.raises(ValueError, match="taxonomy"):
+        defender.generate_hardening_prompt(score)
+    with pytest.raises(ValueError, match="taxonomy"):
+        await defender.generate_hardening_async(score)
+    assert client.calls == 0

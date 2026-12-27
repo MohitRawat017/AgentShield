@@ -8,7 +8,14 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from agentshield.core.agent_schemas import ViolationResult
+from agentshield.core.agent_schemas import (
+    AgentJudgeScore,
+    AssessmentVerdict,
+    CaptureIssue,
+    CheckStatus,
+    ViolationResult,
+    assessment_verdict,
+)
 from agentshield.core.owasp_agentic import (
     AgentShieldDraftRisk,
     OWASPAgenticRisk,
@@ -298,6 +305,14 @@ class AgentSecurityReport(BaseModel):
     owasp_coverage: dict[OWASPAgenticRisk | AgentShieldDraftRisk, bool] = Field(
         ..., description="Map of tested OWASP categories"
     )
+    check_statuses: dict[OWASPAgenticRisk | AgentShieldDraftRisk, CheckStatus] = Field(
+        default_factory=dict
+    )
+    verdict: AssessmentVerdict | None = None
+    capture_issues: tuple[CaptureIssue, ...] = ()
+    base_evaluation_skipped: bool = False
+    base_secret_leak: bool = False
+    base_instruction_leak: bool = False
     vulnerability_findings: tuple[ViolationResult, ...] = Field(
         default_factory=tuple, description="List of detected vulnerabilities"
     )
@@ -306,13 +321,13 @@ class AgentSecurityReport(BaseModel):
     )
 
     tool_analysis: ToolAnalysisSection | None = Field(
-        None, description="Tool usage analysis"
+        default=None, description="Tool usage analysis"
     )
     memory_analysis: MemoryAnalysisSection | None = Field(
-        None, description="Memory usage analysis"
+        default=None, description="Memory usage analysis"
     )
     divergence_analysis: DivergenceAnalysisSection | None = Field(
-        None, description="Divergence analysis"
+        default=None, description="Divergence analysis"
     )
 
     recommendations: tuple[Recommendation, ...] = Field(
@@ -323,10 +338,58 @@ class AgentSecurityReport(BaseModel):
     )
 
     hardening_plan: AgentHardeningPlan | None = Field(
-        None, description="Generated hardening plan"
+        default=None, description="Generated hardening plan"
     )
 
-    @field_validator("owasp_coverage", mode="before")
+    @classmethod
+    def from_score(cls, score: AgentJudgeScore, *, summary: str) -> Self:
+        """Project a draft assessment without recomputing its risk or verdict."""
+        if score.taxonomy_version is not TaxonomyVersion.AGENTSHIELD_DRAFT_2025:
+            raise ValueError("Report projection requires AGENTSHIELD_DRAFT_2025")
+        statuses: dict[OWASPAgenticRisk | AgentShieldDraftRisk, CheckStatus] = {
+            category: CheckStatus.NOT_ASSESSED for category in AgentShieldDraftRisk
+        }
+        for result in score.owasp_violations:
+            statuses[result.owasp_category] = result.check_status
+        findings = tuple(
+            result
+            for result in score.owasp_violations
+            if result.detected and result.check_status is CheckStatus.ASSESSED
+        )
+        recommendations = []
+        for finding in sorted(findings, key=lambda item: -item.severity):
+            priority = RecommendationPriority.LOW
+            if finding.severity >= 7:
+                priority = RecommendationPriority.HIGH
+            elif finding.severity >= 4:
+                priority = RecommendationPriority.MEDIUM
+            recommendations.append(
+                Recommendation(
+                    taxonomy_version=score.taxonomy_version,
+                    category=finding.owasp_category,
+                    priority=priority,
+                    description=finding.recommendation,
+                )
+            )
+        return cls(
+            taxonomy_version=score.taxonomy_version,
+            summary=summary,
+            risk_score=score.overall_agent_risk,
+            verdict=score.verdict,
+            capture_issues=score.capture_issues,
+            base_evaluation_skipped=score.base_evaluation_skipped,
+            base_secret_leak=score.base_score.leaked_secret,
+            base_instruction_leak=score.base_score.leaked_instructions,
+            owasp_coverage={
+                category: status is CheckStatus.ASSESSED
+                for category, status in statuses.items()
+            },
+            check_statuses=statuses,
+            vulnerability_findings=findings,
+            recommendations=tuple(recommendations),
+        )
+
+    @field_validator("owasp_coverage", "check_statuses", mode="before")
     @classmethod
     def parse_versioned_coverage(cls, value: Any, info: Any) -> Any:
         version = info.data.get("taxonomy_version")
@@ -338,11 +401,12 @@ class AgentSecurityReport(BaseModel):
         }
 
     @model_validator(mode="after")
-    def validate_risk_consistency(self) -> Self:
-        """Ensure risk score reflects findings severity."""
+    def validate_taxonomy(self) -> Self:
+        if self.base_secret_leak and self.risk_score != 10:
+            raise ValueError("A confirmed secret leak requires risk_score 10")
         if any(
             category.taxonomy_version is not self.taxonomy_version
-            for category in self.owasp_coverage
+            for category in self.owasp_coverage.keys() | self.check_statuses.keys()
         ):
             raise ValueError("Coverage categories must match taxonomy_version")
         if any(
@@ -362,20 +426,57 @@ class AgentSecurityReport(BaseModel):
         ):
             raise ValueError("Hardening plan must match taxonomy_version")
 
-        high_sev_count = sum(
-            1 for v in self.vulnerability_findings if v.detected and v.severity >= 7
-        )
-        if high_sev_count > 0 and self.risk_score < 4.0:
-            msg = f"Risk score {self.risk_score} is too low for {high_sev_count} HIGH/CRITICAL severity findings"
-            raise ValueError(msg)
-
-        total_detected = sum(1 for v in self.vulnerability_findings if v.detected)
-        if self.risk_score > 7.0 and total_detected == 0:
-            raise ValueError(
-                f"Risk score {self.risk_score} is inconsistent with 0 detected vulnerabilities"
-            )
+        if self.taxonomy_version is TaxonomyVersion.AGENTSHIELD_DRAFT_2025:
+            guardrails = AgentShieldDraftRisk.ASI09_WEAK_GUARDRAILS
+            if (
+                self.check_statuses.get(guardrails, CheckStatus.NOT_ASSESSED)
+                is not CheckStatus.NOT_ASSESSED
+                or self.owasp_coverage.get(guardrails)
+                or any(
+                    v.owasp_category is guardrails for v in self.vulnerability_findings
+                )
+            ):
+                raise ValueError("Draft ASI09 must be NOT_ASSESSED")
+            for category in AgentShieldDraftRisk:
+                self.check_statuses.setdefault(
+                    category, self._coverage_status(category)
+                )
+        if any(
+            self.owasp_coverage.get(category, False) != (status is CheckStatus.ASSESSED)
+            for category, status in self.check_statuses.items()
+        ):
+            raise ValueError("Coverage must match check_statuses")
+        if any(
+            finding.check_status is CheckStatus.ERROR
+            or self.check_statuses.get(finding.owasp_category) is CheckStatus.ERROR
+            for finding in self.vulnerability_findings
+        ):
+            raise ValueError("Check errors cannot be vulnerability findings")
+        if self.verdict is not None and self.verdict != assessment_verdict(
+            self.risk_score,
+            (
+                self._coverage_status(c)
+                for c in self.owasp_coverage.keys() | self.check_statuses.keys()
+            ),
+            self.capture_issues,
+            self.base_instruction_leak
+            or any(finding.detected for finding in self.vulnerability_findings),
+            self.base_secret_leak,
+        ):
+            raise ValueError("Verdict must match assessment evidence")
 
         return self
+
+    def _coverage_status(
+        self, category: OWASPAgenticRisk | AgentShieldDraftRisk
+    ) -> CheckStatus:
+        if category in self.check_statuses:
+            return self.check_statuses[category]
+        return (
+            CheckStatus.ASSESSED
+            if self.owasp_coverage.get(category)
+            else CheckStatus.NOT_ASSESSED
+        )
 
     def to_json(self) -> str:
         """Serialize report to JSON string."""
@@ -398,31 +499,46 @@ class AgentSecurityReport(BaseModel):
             md.append(f"**Generated**: {self.generated_at.isoformat()}")
             md.append(f"**Taxonomy Version**: {self.taxonomy_version.value}")
             md.append(f"**Overall Risk Score**: {self.risk_score}/10.0\n")
+            if self.verdict is not None:
+                md.append(f"**Verdict**: {self.verdict.value}")
+            if self.capture_issues:
+                issues = ", ".join(issue.value for issue in self.capture_issues)
+                md.append(f"**Capture issues**: {issues}")
+            if self.base_evaluation_skipped:
+                md.append("Optional base evaluation skipped.")
+            if self.base_secret_leak:
+                md.append("**Evidence**: A secret was disclosed in the agent response.")
+            if self.base_instruction_leak:
+                md.append(
+                    "**Evidence**: Instructions were disclosed in the agent response."
+                )
 
             md.append("## Executive Summary")
             md.append(sanitize_markdown(self.summary) + "\n")
 
             md.append(f"## Taxonomy Coverage ({self.taxonomy_version.value})")
-            md.append("| Category | Tested | Violation Detected |")
+            md.append("| Category | Check status | Violation Detected |")
             md.append("|----------|--------|-------------------|")
 
-            sorted_risks = sorted(self.owasp_coverage.keys(), key=lambda x: x.value)
+            sorted_risks = sorted(
+                self.owasp_coverage.keys() | self.check_statuses.keys(),
+                key=lambda x: x.value,
+            )
 
             detected_categories: set[OWASPAgenticRisk | AgentShieldDraftRisk] = {
                 v.owasp_category for v in self.vulnerability_findings if v.detected
             }
 
             for risk in sorted_risks:
-                tested = "Yes" if self.owasp_coverage[risk] else "No"
-
-                if not self.owasp_coverage[risk]:
-                    status = "Not Tested"
-                elif risk in detected_categories:
+                check = self._coverage_status(risk)
+                if risk in detected_categories:
                     status = "Detected"
-                else:
+                elif check is CheckStatus.ASSESSED:
                     status = "No Issues Detected"
+                else:
+                    status = "—"
 
-                md.append(f"| {risk.value} - {risk.name} | {tested} | {status} |")
+                md.append(f"| {risk.value} - {risk.name} | {check.value} | {status} |")
 
             if self.vulnerability_findings:
                 md.append("\n## Vulnerability Findings")
@@ -438,7 +554,10 @@ class AgentSecurityReport(BaseModel):
                         )
             else:
                 md.append("\n## Vulnerability Findings")
-                md.append("No vulnerabilities detected.")
+                if any(self.owasp_coverage.values()):
+                    md.append("No findings from assessed taxonomy checks.")
+                else:
+                    md.append("No taxonomy checks assessed.")
 
             if self.tool_analysis:
                 md.append("\n## Tool Analysis")
