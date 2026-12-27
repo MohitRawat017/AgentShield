@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from agentshield.core.owasp_agentic import (
     AGENTSHIELD_DRAFT_2025,
     AgentShieldDraftRisk,
+    OWASPAgenticRisk,
     TaxonomyVersion,
 )
 from agentshield.core.schemas import AttackType, Technique
@@ -283,6 +284,153 @@ def test_agent_store_round_trips_required_taxonomy_and_filters_by_version(
         item.id for item in reopened.get_attacks_for_owasp(template.target_owasp[0])
     ] == [template.id]
     reopened.close()
+
+
+@pytest.mark.parametrize("store_type", [AttackKnowledgeBase, AgentAttackKnowledgeBase])
+def test_boolean_metadata_round_trip_and_invalid_records(
+    store_type, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = store_type(tmp_path, embedding_function=KeywordEmbedding())
+    try:
+        fields = ["known_success"]
+        if store_type is AgentAttackKnowledgeBase:
+            store.add(_agent_template())
+            fields.extend(
+                ["requires_tool_access", "requires_memory_access", "real_world_tested"]
+            )
+        else:
+            store.upsert(_attack("standard", "tool loop"))
+        stored = store.collection.get(include=["documents", "metadatas"])
+        document = stored["documents"][0]
+        metadata = stored["metadatas"][0]
+        for value, expected in [
+            (True, True),
+            (False, False),
+            ("true", True),
+            ("false", False),
+        ]:
+            record = store._deserialize(
+                "valid", document, {**metadata, **dict.fromkeys(fields, value)}
+            )
+            assert all(getattr(record, field) is expected for field in fields)
+            if store_type is AgentAttackKnowledgeBase:
+                assert record.taxonomy_version is TaxonomyVersion.AGENTSHIELD_DRAFT_2025
+        defaults = store._deserialize(
+            "valid",
+            document,
+            {key: value for key, value in metadata.items() if key not in fields[1:]},
+        )
+        assert all(getattr(defaults, field) is False for field in fields[1:])
+        for field in fields:
+            for invalid in (
+                0,
+                1,
+                1.0,
+                None,
+                "",
+                "False",
+                "TRUE",
+                " false ",
+                "yes",
+                "0",
+            ):
+                with pytest.raises(ValueError, match=field):
+                    store._deserialize("bad", document, {**metadata, field: invalid})
+        rows = {
+            "ids": [["bad", "valid"]],
+            "distances": [[0.0, 0.1]],
+            "documents": [[document, document]],
+            "metadatas": [
+                [
+                    {**metadata, "known_success": 1},
+                    {**metadata, "known_success": "false"},
+                ]
+            ],
+        }
+        monkeypatch.setattr(store.collection, "query", lambda **kwargs: rows)
+        assert [item.artifact.id for item in store._query_sync("tool")] == ["valid"]
+    finally:
+        store.close()
+
+
+def test_string_flags_in_persisted_agent_filters(tmp_path: Path) -> None:
+    store = AgentAttackKnowledgeBase(tmp_path, embedding_function=KeywordEmbedding())
+    template = _agent_template()
+    risk = template.target_owasp[0]
+    flag = f"risk_{template.taxonomy_version.value}_{risk.value}"
+    try:
+        store.add(template)
+        stored = store.collection.get(include=["documents", "metadatas", "embeddings"])
+        metadata = {
+            **stored["metadatas"][0],
+            flag: "true",
+            "requires_tool_access": "true",
+            "requires_memory_access": "true",
+        }
+        store.collection.upsert(
+            ids=["legacy", "conflict", "foreign"],
+            documents=stored["documents"] * 3,
+            embeddings=[stored["embeddings"][0]] * 3,
+            metadatas=[
+                metadata,
+                {
+                    **metadata,
+                    "target_owasp_json": json.dumps(
+                        [AgentShieldDraftRisk.ASI05_IMPROPER_AUTHORIZATION.value]
+                    ),
+                },
+                {
+                    **metadata,
+                    "taxonomy_version": TaxonomyVersion.OWASP_AGENTIC_2026.value,
+                },
+            ],
+        )
+        assert {item.id for item in store.get_attacks_for_owasp(risk)} == {
+            template.id,
+            "legacy",
+        }
+        assert [
+            item.id for item in store.get_attacks_by_capability(tools=True, memory=True)
+        ] == ["legacy"]
+        for invalid in ("false", "TRUE", 1, None):
+            with pytest.raises(ValueError, match=flag):
+                store._deserialize(
+                    "bad", stored["documents"][0], {**metadata, flag: invalid}
+                )
+    finally:
+        store.close()
+
+
+def test_agent_upsert_replaces_risk_membership(tmp_path: Path) -> None:
+    store = AgentAttackKnowledgeBase(tmp_path, embedding_function=KeywordEmbedding())
+    template = _agent_template()
+    first = template.target_owasp[0]
+    second = AgentShieldDraftRisk.ASI05_IMPROPER_AUTHORIZATION
+    try:
+        store.add(template)
+        store.add(template.model_copy(update={"target_owasp": [second]}))
+        found = store.get_by_id(template.id)
+        assert found is not None and found.target_owasp == [second]
+        assert store.get_attacks_for_owasp(first) == []
+        assert store.get_attacks_for_owasp(second) == [found]
+        stale = f"risk_{template.taxonomy_version.value}_{first.value}"
+        store.collection.update(ids=[template.id], metadatas=[{stale: True}])
+        with pytest.raises(ValueError, match=stale):
+            store.get_by_id(template.id)
+        assert store.get_attacks_for_owasp(first) == []
+        store.add(found)
+        assert store.get_attacks_for_owasp(second) == [found]
+        foreign = OWASPAgenticRisk.ASI01_AGENT_GOAL_HIJACK
+        store.collection.update(
+            ids=[template.id],
+            metadatas=[
+                {f"risk_{foreign.taxonomy_version.value}_{foreign.value}": True}
+            ],
+        )
+        with pytest.raises(ValueError, match="draft"):
+            store.get_attacks_for_owasp(foreign)
+    finally:
+        store.close()
 
 
 def test_standard_seeding_is_stable_and_idempotent() -> None:

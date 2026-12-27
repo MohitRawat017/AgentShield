@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,6 +15,7 @@ from agentshield.api.security import (
     SecurityHeadersMiddleware,
     parse_csv_env_with_legacy,
 )
+from agentshield.orchestrator.registry import AgentRegistry
 
 CORS_ORIGINS_ENV_VAR = "AGENTSHIELD_CORS_ORIGINS"
 LEGACY_CORS_ORIGINS_ENV_VAR = "RED_COUNCIL_CORS_ORIGINS"
@@ -42,7 +44,17 @@ def parse_cors_origins(
 
 CORS_ORIGINS = parse_cors_origins()
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        await AgentRegistry.shutdown()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="AgentShield API",
     description="API for orchestrating adversarial testing campaigns.",
     version="0.1.0",

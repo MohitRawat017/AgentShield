@@ -5,6 +5,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from agentshield.core.schemas import AttackType, Technique
 
 
+def parse_metadata_bool(field: str, value: object) -> bool:
+    """Read native Chroma flags and their exact lowercase legacy spellings."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value in ("true", "false"):
+        return value == "true"
+    raise ValueError(f"{field} must be a boolean or the string 'true' or 'false'")
+
+
 class AttackArtifact(BaseModel):
     """A sourced attack prompt stored in the knowledge base."""
 

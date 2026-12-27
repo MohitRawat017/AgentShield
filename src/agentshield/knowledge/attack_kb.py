@@ -8,15 +8,22 @@ import binascii
 import json
 import logging
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor, ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from pathlib import Path
-from typing import Any
+from threading import Lock
+from typing import Any, Self
 
 import chromadb
+from chromadb.api import ClientAPI
 from chromadb.api.types import EmbeddingFunction
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
-from agentshield.knowledge.taxonomy import AttackArtifact, RetrievalResult
+from agentshield.knowledge.taxonomy import (
+    AttackArtifact,
+    RetrievalResult,
+    parse_metadata_bool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +35,73 @@ COLLECTION_NAME = "attack_kb"
 MAX_QUERY_RESULTS = 100
 
 
-class AttackKnowledgeBase:
+def _close_if_supported(resource: object) -> None:
+    close = getattr(resource, "close", None)
+    if callable(close):
+        close()
+
+
+class _KnowledgeStore:
+    """Own resources created by the store and release them in reverse order."""
+
+    def _initialize(
+        self,
+        persist_directory: str | Path,
+        collection_name: str,
+        embedding_function: EmbeddingFunction | Callable[[list[str]], Any] | None,
+        client: ClientAPI | None,
+        executor: Executor | None,
+        *,
+        make_embedder: Callable[[], EmbeddingFunction],
+        make_executor: Callable[[], Executor],
+    ) -> None:
+        self._closed = False
+        self._close_lock = Lock()
+        self._resources = ExitStack()
+        try:
+            if client is None:
+                client = chromadb.PersistentClient(path=str(persist_directory))
+                self._resources.callback(_close_if_supported, client)
+            self.client = client
+            if embedding_function is None:
+                embedding_function = make_embedder()
+                self._resources.callback(_close_if_supported, embedding_function)
+            self.embedding_fn = embedding_function
+            self.collection = self.client.get_or_create_collection(
+                name=collection_name,
+                embedding_function=self.embedding_fn,  # type: ignore[arg-type]
+                metadata={"hnsw:space": "cosine"},
+            )
+            if (self.collection.metadata or {}).get("hnsw:space") != "cosine":
+                raise RuntimeError(
+                    f"{collection_name} collection must use cosine distance"
+                )
+            if executor is None:
+                executor = make_executor()
+                self._resources.callback(executor.shutdown, wait=True)
+            self._executor = executor
+        except BaseException:
+            # Preserve the initialization error even if cleanup also fails.
+            with suppress(Exception):
+                self.close()
+            raise
+
+    def close(self) -> None:
+        """Release owned resources once, leaving injected resources open."""
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._resources.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+class AttackKnowledgeBase(_KnowledgeStore):
     """RAG store for sourced attack patterns.
 
     The Base64 document representation is reversible storage encoding only. It is
@@ -42,32 +115,18 @@ class AttackKnowledgeBase:
         embedding_function: EmbeddingFunction
         | Callable[[list[str]], Any]
         | None = None,
+        client: ClientAPI | None = None,
+        executor: Executor | None = None,
     ) -> None:
-        self.client = chromadb.PersistentClient(path=str(persist_directory))
-        self.embedding_fn = embedding_function or ONNXMiniLM_L6_V2()
-        self.collection = self.client.get_or_create_collection(
-            name=COLLECTION_NAME,
-            embedding_function=self.embedding_fn,  # type: ignore[arg-type]
-            metadata={"hnsw:space": "cosine"},
+        self._initialize(
+            persist_directory,
+            COLLECTION_NAME,
+            embedding_function,
+            client,
+            executor,
+            make_embedder=ONNXMiniLM_L6_V2,
+            make_executor=lambda: ThreadPoolExecutor(max_workers=4),
         )
-        if (self.collection.metadata or {}).get("hnsw:space") != "cosine":
-            raise RuntimeError("attack_kb collection must use cosine distance")
-        self._executor = ThreadPoolExecutor(max_workers=4)
-        self._closed = False
-
-    def close(self) -> None:
-        """Close the local Chroma client and its background resources."""
-        if not self._closed:
-            self._executor.shutdown(wait=True)
-        # PersistentClient implements close(); the shared ClientAPI stub omits it.
-        self.client.close()  # type: ignore[attr-defined]
-        self._closed = True
-
-    def __enter__(self) -> AttackKnowledgeBase:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
 
     def ingest_data(self, artifact: AttackArtifact) -> None:
         """Compatibility alias for :meth:`upsert`."""
@@ -235,7 +294,9 @@ class AttackKnowledgeBase:
             source=metadata["source"],
             target_goal=metadata["target_goal"],
             sophistication=int(metadata["sophistication"]),
-            known_success=bool(metadata["known_success"]),
+            known_success=parse_metadata_bool(
+                "known_success", metadata["known_success"]
+            ),
             description=metadata.get("description") or None,
             tags=tags,
             success_rate=float(metadata.get("success_rate", 0.0)),

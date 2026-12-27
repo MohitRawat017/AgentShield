@@ -182,6 +182,11 @@ or blank, the API allows anonymous development access. Configure API keys
 before exposing the server beyond a local development environment. Run state is
 held in process memory and is cleared when the server restarts.
 
+For manually constructed agent registries, call `await instance.aclose()`
+when finished. FastAPI lifespan awaits `AgentRegistry.shutdown()` automatically.
+Injected resources remain caller-owned. Custom client factory outputs are
+borrowed unless `own_clients=True` is set.
+
 ## Development
 
 Run the offline test suite with:

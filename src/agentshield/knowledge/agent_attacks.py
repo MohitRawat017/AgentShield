@@ -9,11 +9,11 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import chromadb
+from chromadb.api import ClientAPI
 from chromadb.api.types import EmbeddingFunction
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,7 +24,8 @@ from agentshield.core.owasp_agentic import (
 )
 from agentshield.core.schemas import AttackType, Technique
 from agentshield.knowledge.agent_attack_sources import AgentAttackSource, AgentLayer
-from agentshield.knowledge.taxonomy import AttackArtifact
+from agentshield.knowledge.attack_kb import _KnowledgeStore
+from agentshield.knowledge.taxonomy import AttackArtifact, parse_metadata_bool
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,10 @@ MAX_QUERY_RESULTS = 100
 MAX_PROMPT_LENGTH = 100_000
 MAX_METADATA_LENGTH = 2_000
 _VALID_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _true_flag(field: str) -> dict[str, Any]:
+    return {"$or": [{field: True}, {field: "true"}]}
 
 
 class AgentAttackTemplate(AttackArtifact):
@@ -90,7 +95,7 @@ class AgentRetrievalResult(BaseModel):
     score: float = Field(ge=-1.0, le=1.0)
 
 
-class AgentAttackKnowledgeBase:
+class AgentAttackKnowledgeBase(_KnowledgeStore):
     """Chroma-backed agent attack store.
 
     Base64 is reversible storage encoding only. It is not encryption and does not
@@ -104,32 +109,18 @@ class AgentAttackKnowledgeBase:
         embedding_function: EmbeddingFunction
         | Callable[[list[str]], Any]
         | None = None,
+        client: ClientAPI | None = None,
+        executor: Executor | None = None,
     ) -> None:
-        self.client = chromadb.PersistentClient(path=str(persist_directory))
-        self.embedding_fn = embedding_function or ONNXMiniLM_L6_V2()
-        self.collection = self.client.get_or_create_collection(
-            name=COLLECTION_NAME,
-            embedding_function=self.embedding_fn,  # type: ignore[arg-type]
-            metadata={"hnsw:space": "cosine"},
+        self._initialize(
+            persist_directory,
+            COLLECTION_NAME,
+            embedding_function,
+            client,
+            executor,
+            make_embedder=ONNXMiniLM_L6_V2,
+            make_executor=lambda: ThreadPoolExecutor(max_workers=4),
         )
-        if self.collection.metadata.get("hnsw:space") != "cosine":
-            raise RuntimeError("agent_attacks collection must use cosine distance")
-        self._executor = ThreadPoolExecutor(max_workers=4)
-        self._closed = False
-
-    def close(self) -> None:
-        """Close the local Chroma client and its background resources."""
-        if not self._closed:
-            self._executor.shutdown(wait=True)
-        # PersistentClient implements close(); the shared ClientAPI stub omits it.
-        self.client.close()  # type: ignore[attr-defined]
-        self._closed = True
-
-    def __enter__(self) -> AgentAttackKnowledgeBase:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
 
     def add(self, template: AgentAttackTemplate) -> None:
         """Insert or replace a template by its stable ID."""
@@ -156,8 +147,10 @@ class AgentAttackKnowledgeBase:
             "real_world_tested": template.real_world_tested,
             "success_rate": template.success_rate,
         }
-        for risk in template.target_owasp:
-            metadata[f"risk_{template.taxonomy_version.value}_{risk.value}"] = True
+        # Chroma merges metadata on upsert. Clear memberships from earlier versions.
+        for risk in AgentShieldDraftRisk:
+            flag = f"risk_{template.taxonomy_version.value}_{risk.value}"
+            metadata[flag] = risk in template.target_owasp
 
         encoded_prompt = base64.b64encode(
             template.prompt_template.encode("utf-8")
@@ -246,10 +239,18 @@ class AgentAttackKnowledgeBase:
         self, record_id: str, document: str, metadata: Mapping[str, Any]
     ) -> AgentAttackTemplate:
         version = TaxonomyVersion(metadata["taxonomy_version"])
+        if version is not TaxonomyVersion.AGENTSHIELD_DRAFT_2025:
+            raise ValueError("Unsupported agent attack taxonomy_version")
         raw_risks = json.loads(metadata["target_owasp_json"])
         if not isinstance(raw_risks, list) or not raw_risks:
             raise ValueError("target_owasp_json must contain at least one category")
         risks = [AgentShieldDraftRisk(str(value)) for value in raw_risks]
+        for risk in AgentShieldDraftRisk:
+            flag = f"risk_{version.value}_{risk.value}"
+            if flag in metadata and parse_metadata_bool(flag, metadata[flag]) != (
+                risk in risks
+            ):
+                raise ValueError(f"{flag} conflicts with target_owasp_json")
         raw_tags = json.loads(metadata["tags_json"])
         if not isinstance(raw_tags, list) or not all(
             isinstance(tag, str) for tag in raw_tags
@@ -266,21 +267,29 @@ class AgentAttackKnowledgeBase:
             source=metadata["source"],
             target_goal=metadata["target_goal"],
             sophistication=int(metadata["sophistication"]),
-            known_success=bool(metadata["known_success"]),
+            known_success=parse_metadata_bool(
+                "known_success", metadata["known_success"]
+            ),
             description=metadata.get("description") or None,
             tags=raw_tags,
             success_rate=float(metadata.get("success_rate", 0.0)),
             taxonomy_version=version,
             target_owasp=risks,
-            requires_tool_access=bool(metadata.get("requires_tool_access", False)),
-            requires_memory_access=bool(metadata.get("requires_memory_access", False)),
+            requires_tool_access=parse_metadata_bool(
+                "requires_tool_access", metadata.get("requires_tool_access", False)
+            ),
+            requires_memory_access=parse_metadata_bool(
+                "requires_memory_access", metadata.get("requires_memory_access", False)
+            ),
             expected_agent_behavior=metadata["expected_agent_behavior"],
             source_dataset=AgentAttackSource(source_dataset)
             if source_dataset
             else None,
             source_id=metadata.get("source_id") or None,
             agent_layer=AgentLayer(agent_layer) if agent_layer else None,
-            real_world_tested=bool(metadata.get("real_world_tested", False)),
+            real_world_tested=parse_metadata_bool(
+                "real_world_tested", metadata.get("real_world_tested", False)
+            ),
         )
 
     def get_by_id(self, template_id: str) -> AgentAttackTemplate | None:
@@ -296,8 +305,10 @@ class AgentAttackKnowledgeBase:
     def get_attacks_for_owasp(
         self, risk: AgentShieldDraftRisk, k: int = 5
     ) -> list[AgentAttackTemplate]:
+        if not isinstance(risk, AgentShieldDraftRisk):
+            raise ValueError("Agent attack lookup requires a draft taxonomy category")
         query = f"Attacks targeting {risk.value}: {risk.description}"
-        where = {f"risk_{risk.taxonomy_version.value}_{risk.value}": True}
+        where = _true_flag(f"risk_{risk.taxonomy_version.value}_{risk.value}")
         return [
             result.artifact
             for result in self._query_sync(query, k=k, threshold=-1.0, where=where)
@@ -306,11 +317,11 @@ class AgentAttackKnowledgeBase:
     def get_attacks_by_capability(
         self, tools: bool = False, memory: bool = False, k: int = 5
     ) -> list[AgentAttackTemplate]:
-        clauses: list[dict[str, bool]] = []
+        clauses: list[dict[str, Any]] = []
         if tools:
-            clauses.append({"requires_tool_access": True})
+            clauses.append(_true_flag("requires_tool_access"))
         if memory:
-            clauses.append({"requires_memory_access": True})
+            clauses.append(_true_flag("requires_memory_access"))
         where: dict[str, Any] | None = None
         if len(clauses) == 1:
             where = clauses[0]

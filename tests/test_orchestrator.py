@@ -1,9 +1,12 @@
 """Offline regression tests for the LLM-mode arena orchestrator."""
 
+import asyncio
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -241,6 +244,146 @@ def test_registry_syncs_arena_config_into_legacy_role_map() -> None:
         assert registry.config.judge.model_id == "custom-judge-model"
     finally:
         ROLE_CONFIGS.update(snapshot)
+
+
+async def test_registry_shutdown_closes_default_resources_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentshield.orchestrator import registry
+
+    kb = Mock(spec=["close"])
+    shared = Mock(spec=["aclose"], aclose=AsyncMock())
+    sync = Mock(spec=["close"])
+    sync.close.side_effect = RuntimeError("close failed")
+    monkeypatch.setitem(
+        sys.modules,
+        "agentshield.knowledge.attack_kb",
+        SimpleNamespace(AttackKnowledgeBase=lambda: kb),
+    )
+    monkeypatch.setattr(
+        registry,
+        "create_client",
+        lambda role, config: sync if role == "target" else shared,
+    )
+    monkeypatch.setattr(registry, "load_config", _arena_config)
+    monkeypatch.setattr(AgentRegistry, "_instance", None)
+    instance = AgentRegistry.get()
+    await AgentRegistry.shutdown()
+    await AgentRegistry.shutdown()
+    await instance.aclose()
+    sync.close.assert_called_once()
+    shared.aclose.assert_awaited_once()
+    kb.close.assert_called_once()
+    assert AgentRegistry._instance is None
+
+
+@pytest.mark.parametrize("own_clients", [False, True])
+async def test_registry_injected_resources_are_borrowed_by_default(
+    own_clients: bool,
+) -> None:
+    kb = Mock(spec=["close"])
+    client = Mock(spec=["close"])
+    options = {"own_clients": True} if own_clients else {}
+    registry = AgentRegistry(
+        config=_arena_config(),
+        kb=kb,
+        client_factory=lambda role, config: client,
+        **options,
+    )
+    await registry.aclose()
+    await registry.aclose()
+    kb.close.assert_not_called()
+    assert client.close.call_count == int(own_clients)
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+async def test_registry_rolls_back_failed_construction_inside_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    cancelled: bool,
+) -> None:
+    kb = Mock(spec=["close"])
+    kb.close.side_effect = RuntimeError("close failed")
+    client = Mock(spec=["aclose"], aclose=AsyncMock())
+    if cancelled:
+        client.aclose.side_effect = asyncio.CancelledError()
+    monkeypatch.setitem(
+        sys.modules,
+        "agentshield.knowledge.attack_kb",
+        SimpleNamespace(AttackKnowledgeBase=lambda: kb),
+    )
+
+    def factory(role, config):
+        if role == "defender":
+            raise ValueError("factory failed")
+        return client
+
+    with pytest.raises(ValueError, match="factory failed"):
+        AgentRegistry(config=_arena_config(), client_factory=factory, own_clients=True)
+    kb.close.assert_called_once()
+    client.aclose.assert_awaited_once()
+
+
+def test_registry_failed_construction_preserves_borrowed_resources() -> None:
+    kb = Mock(spec=["close"])
+    client = Mock(spec=["close"])
+    factory = Mock(side_effect=[client, ValueError("factory failed")])
+    with pytest.raises(ValueError, match="factory failed"):
+        AgentRegistry(config=_arena_config(), kb=kb, client_factory=factory)
+    kb.close.assert_not_called()
+    client.close.assert_not_called()
+
+
+async def test_registry_direct_close_cancellation_releases_all_and_replaces_singleton(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentshield.orchestrator import registry
+
+    client = Mock(spec=["close"])
+    cancelled = Mock(
+        spec=["aclose"], aclose=AsyncMock(side_effect=asyncio.CancelledError())
+    )
+    instance = AgentRegistry(
+        config=_arena_config(),
+        kb=FakeKB(),
+        own_clients=True,
+        client_factory=lambda role, config: cancelled if role == "target" else client,
+    )
+    monkeypatch.setattr(AgentRegistry, "_instance", instance)
+    with pytest.raises(asyncio.CancelledError):
+        await instance.aclose()
+    client.close.assert_called_once()
+    cancelled.aclose.assert_awaited_once()
+    assert AgentRegistry._instance is None
+    monkeypatch.setattr(registry, "load_config", _arena_config)
+    monkeypatch.setattr(
+        registry, "create_client", lambda role, config: ScriptedClient()
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "agentshield.knowledge.attack_kb",
+        SimpleNamespace(AttackKnowledgeBase=FakeKB),
+    )
+    assert AgentRegistry.get() is not instance
+    await AgentRegistry.shutdown()
+
+
+async def test_api_lifespan_shuts_down_registry_without_creating_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentshield.api.main import app
+
+    monkeypatch.setattr(AgentRegistry, "_instance", None)
+    monkeypatch.setattr(
+        AgentRegistry, "get", Mock(side_effect=AssertionError("unexpected startup"))
+    )
+    async with app.router.lifespan_context(app):
+        assert AgentRegistry._instance is None
+        instance = _registry()
+        close = AsyncMock()
+        monkeypatch.setattr(instance, "aclose", close)
+        AgentRegistry._instance = instance
+    close.assert_awaited_once()
+    assert AgentRegistry._instance is None
 
 
 def test_registry_get_caches_the_singleton(
