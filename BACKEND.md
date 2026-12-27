@@ -75,6 +75,31 @@ defaults when neither CORS variable is configured). See
 install the optional authentication dependency with uv sync --extra vertex and
 configure Google Cloud credentials.
 
+Model selection uses the role model override first, then an explicitly set
+`RC_DEFAULT_MODEL` for `gemini_default` roles, then the provider model.
+Other providers retain their own model defaults.
+
+OpenRouter requires an explicit `api_base`. OpenAI-compatible providers
+must resolve a base URL from their configuration, `OPENAI_API_BASE`, then
+`OPENAI_BASE_URL` in that order. Pair explicit credentials with an explicit
+base URL for custom endpoints. Compatible and custom endpoints do not inherit
+`OPENAI_API_KEY` and reject `OPENAI_CUSTOM_HEADERS`. Native OpenAI retains
+its environment credential behavior. Keyless compatible endpoints are supported.
+For core judge and defender roles, compatible and custom providers must
+explicitly declare structured-output support.
+
+```bash
+export RC_PROVIDERS__CUSTOM__KIND=openai_compatible
+export RC_PROVIDERS__CUSTOM__MODEL="your-model"
+export RC_PROVIDERS__CUSTOM__API_BASE="https://your-endpoint.example/v1"
+export RC_PROVIDERS__CUSTOM__API_KEY="your-endpoint-key"
+export RC_PROVIDERS__CUSTOM__SUPPORTS_STRUCTURED_OUTPUT=true
+export RC_JUDGE__PROVIDER=custom
+export RC_DEFENDER__PROVIDER=custom
+```
+
+Omit the API key for a keyless compatible service.
+
 ### Seed the attack knowledge base
 
 Seed the standard attack corpus before running an arena campaign:

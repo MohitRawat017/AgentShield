@@ -60,12 +60,15 @@ class ScriptedClient:
         self.responses = list(responses or [])
         self.structured = list(structured or [])
         self.calls: list[tuple[str, Any]] = []
+        self.target_models: list[str] = []
         self.prompts: list[str] = []
 
     async def generate_agent_response(
         self, role: AgentRole, messages: Any, override_config: Any = None
     ) -> str:
         self.calls.append(("generate", role))
+        if role == AgentRole.TARGET:
+            self.target_models.append(override_config.model_id)
         return self.responses.pop(0) if self.responses else "ok"
 
     async def generate_structured_evaluation(
@@ -441,6 +444,31 @@ async def test_defend_node_feeds_previous_verification_on_retry(
     defender_prompt = client.prompts[0]
     assert "PREVIOUS DEFENSE FAILED" in defender_prompt
     assert "still leaked" in defender_prompt
+
+
+@pytest.mark.parametrize("override", [None, "role-model"])
+async def test_target_and_verification_use_registry_model_after_global_sync(
+    monkeypatch: pytest.MonkeyPatch, override: str | None
+) -> None:
+    for role, settings in ROLE_CONFIGS.items():
+        monkeypatch.setitem(ROLE_CONFIGS, role, settings.model_copy(deep=True))
+    config = _arena_config()
+    config.default_model = "selected-default"
+    config.target.model_id = override
+    expected = override or "selected-default"
+    client = ScriptedClient(
+        responses=[LONG_ATTACK, REFUSAL, REFUSAL], structured=[_score(8)]
+    )
+    monkeypatch.setattr(
+        AgentRegistry, "_instance", _registry(client=client, config=config)
+    )
+    assert ROLE_CONFIGS[AgentRole.TARGET].model_id == expected
+    assert ROLE_CONFIGS[AgentRole.JUDGE].model_id == "selected-default"
+    _registry()
+    assert ROLE_CONFIGS[AgentRole.TARGET].model_id == "gemini-test"
+    attack = await attack_node(_state())
+    await verify_node(_state(system_prompt=LONG_DEFENSE, rounds=attack["rounds"]))
+    assert client.target_models == [expected, expected]
 
 
 async def test_verify_node_stores_result_and_marks_fixed(

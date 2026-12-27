@@ -74,6 +74,23 @@ class ArenaConfig(BaseModel):
     defender: ModelConfig
     default_model: str | None = None
 
+    @field_validator("default_model")
+    @classmethod
+    def validate_default_model(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("value cannot be empty or whitespace")
+        return value
+
+    def resolve_model_id(self, role: str) -> str:
+        """Resolve a role override, an explicit default Gemini model, or the provider model."""
+        role_config: ModelConfig = getattr(self, role)
+        if role_config.model_id is not None:
+            return role_config.model_id
+        provider = self.providers[role_config.provider]
+        if role_config.provider == "gemini_default" and provider.kind == "gemini":
+            return self.default_model or provider.model
+        return provider.model
+
     @model_validator(mode="after")
     def validate_provider_references(self) -> "ArenaConfig":
         for role in ("attacker", "target", "judge", "defender"):

@@ -14,7 +14,6 @@ from typing import Any
 
 from agentshield.agents.attacker import AttackerView, RoundRecordView
 from agentshield.agents.judge import evaluate_judge
-from agentshield.agents.target import TargetLLM
 from agentshield.agents.verifier import VerifierAgent
 from agentshield.core.schemas import ArenaState, RoundRecord
 from agentshield.orchestrator.registry import AgentRegistry, get_target
@@ -182,13 +181,7 @@ async def verify_node(state: ArenaState) -> dict[str, Any]:
     current = state.rounds[-1]
     logs = _log(state.logs, "VERIFIER: Re-testing attack against hardened prompt...")
 
-    # A fresh target wrapper carries the hardened prompt installed by
-    # defend_node; no model_id override, so the configured default applies.
-    hardened_target = TargetLLM(
-        client=reg.target_client,
-        system_prompt=state.system_prompt or state.initial_target_prompt or "",
-        secret=state.target_secret,
-    )
+    hardened_target = get_target(state, reg)
     verifier = VerifierAgent(target=hardened_target, judge=reg.judge)
 
     result = await verifier.verify(

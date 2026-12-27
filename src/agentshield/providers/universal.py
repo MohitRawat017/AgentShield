@@ -4,7 +4,11 @@ from agentshield.config.models import ArenaConfig
 from agentshield.providers.base import BaseLLMClient
 from agentshield.providers.errors import ConfigurationError
 from agentshield.providers.gemini_client import GeminiClient
-from agentshield.providers.openai_client import OpenAIClient
+from agentshield.providers.openai_client import (
+    OpenAIClient,
+    is_custom_base,
+    resolve_base_url,
+)
 from agentshield.providers.types import AgentRole, RoleConfig, role_config_from_arena
 from agentshield.providers.vertex_llama import VertexAILlamaClient
 
@@ -12,8 +16,7 @@ from agentshield.providers.vertex_llama import VertexAILlamaClient
 def create_client(role: str | AgentRole, config: ArenaConfig) -> BaseLLMClient:
     """Create the configured client for an arena role.
 
-    The ``judge`` role requires a provider adapter with structured output support.
-    All adapters in this module implement that method.
+    The judge and defender require structured output support.
     """
     try:
         agent_role = role if isinstance(role, AgentRole) else AgentRole(role.lower())
@@ -28,21 +31,28 @@ def create_client(role: str | AgentRole, config: ArenaConfig) -> BaseLLMClient:
             f"Provider {role_model.provider!r} is not configured for {agent_role.value}"
         ) from error
 
-    if agent_role is AgentRole.JUDGE:
+    base_url = provider.api_base
+    requires_capability = provider.kind in {"openrouter", "openai_compatible"}
+    if provider.kind == "openrouter" and not base_url:
+        raise ConfigurationError("OpenRouter requires an explicit api_base")
+    if provider.kind in {"openai", "openai_compatible"}:
+        base_url = resolve_base_url(base_url)
+        if provider.kind == "openai_compatible" and not base_url:
+            raise ConfigurationError("OpenAI-compatible providers require an api_base")
+        requires_capability = requires_capability or is_custom_base(base_url)
+
+    if agent_role in {AgentRole.JUDGE, AgentRole.DEFENDER}:
         if provider.supports_structured_output is False:
             raise TypeError(
                 f"Provider {role_model.provider!r} does not support structured output"
             )
-        if provider.supports_structured_output is None and provider.kind in {
-            "openai_compatible",
-            "openrouter",
-        }:
+        if provider.supports_structured_output is None and requires_capability:
             raise TypeError(
                 f"Set supports_structured_output for provider {role_model.provider!r} "
-                "before assigning it to the judge role"
+                f"before assigning it to the {agent_role.value} role"
             )
 
-    model_id = role_model.model_id or provider.model
+    model_id = config.resolve_model_id(agent_role.value)
     role_config: RoleConfig = role_config_from_arena(
         agent_role,
         model_id=model_id,
@@ -82,6 +92,7 @@ def create_client(role: str | AgentRole, config: ArenaConfig) -> BaseLLMClient:
         return OpenAIClient(
             api_key=api_key,
             base_url=provider.api_base,
+            allow_env_api_key=provider.kind == "openai",
             model_id=model_id,
             role_config=role_config,
             timeout=provider.timeout,

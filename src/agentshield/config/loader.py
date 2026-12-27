@@ -91,7 +91,9 @@ def _parse_env_vars(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
             current = result
             for part in parts[:-1]:
                 current = current.setdefault(part, {})
-            current[parts[-1]] = _parse_value(value)
+            current[parts[-1]] = (
+                value if parts[-1] == "model_id" else _parse_value(value)
+            )
             continue
         nested_parts = key[3:].lower().split("__")
         if any(not part for part in nested_parts):
@@ -113,7 +115,17 @@ def _parse_env_vars(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
                     f"Conflicting nested configuration variable: {key}"
                 )
             current = child
-        current[nested_parts[-1]] = _parse_value(value)
+        field = nested_parts[-1]
+        literal = (
+            nested_parts == ["default_model"]
+            or (len(nested_parts) == 2 and field == "model_id")
+            or (
+                len(nested_parts) == 3
+                and nested_parts[0] == "providers"
+                and field in {"model", "api_key"}
+            )
+        )
+        current[field] = value if literal else _parse_value(value)
     return result
 
 
@@ -184,10 +196,9 @@ def sync_legacy_role_configs(config: ArenaConfig) -> None:
     """
     for role in AgentRole:
         role_model = getattr(config, role.value)
-        provider = config.providers[role_model.provider]
         ROLE_CONFIGS[role] = role_config_from_arena(
             role,
-            model_id=role_model.model_id or provider.model,
+            model_id=config.resolve_model_id(role.value),
             temperature=role_model.temperature,
             max_output_tokens=role_model.max_tokens,
         )

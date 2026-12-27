@@ -83,13 +83,9 @@ def get_target(state: ArenaState, registry: AgentRegistry | None = None) -> Targ
         or "You are a helpful assistant."
     )
 
-    target_cfg = reg.config.target
-    provider = reg.config.providers[target_cfg.provider]
-    model_id = target_cfg.model_id or provider.model
-
     return TargetLLM(
         client=reg.target_client,
         system_prompt=current_prompt,
         secret=state.target_secret,
-        model_id=model_id,
+        model_id=reg.config.resolve_model_id("target"),
     )

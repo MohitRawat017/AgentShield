@@ -21,7 +21,6 @@ DEFAULT_ARENA_CONFIG = ArenaConfig(
     target=ModelConfig(provider="gemini_default", temperature=0.7, max_tokens=1024),
     judge=ModelConfig(provider="gemini_default", temperature=0.3, max_tokens=1024),
     defender=ModelConfig(provider="gemini_default", temperature=0.5, max_tokens=2048),
-    default_model="gemini-3.8-flash",
 )
 
 __all__ = ["DEFAULT_ARENA_CONFIG"]

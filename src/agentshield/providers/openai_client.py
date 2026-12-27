@@ -20,6 +20,19 @@ from agentshield.providers.types import AgentRole, Message, RoleConfig, config_f
 
 logger = logging.getLogger(__name__)
 ModelT = TypeVar("ModelT", bound=BaseModel)
+_NATIVE_BASE_URL = "https://api.openai.com/v1"
+
+
+def resolve_base_url(base_url: str | None) -> str | None:
+    """Resolve the endpoint before deciding which credentials may be sent."""
+    for value in (base_url, os.getenv("OPENAI_API_BASE"), os.getenv("OPENAI_BASE_URL")):
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def is_custom_base(base_url: str | None) -> bool:
+    return base_url not in (None, _NATIVE_BASE_URL, _NATIVE_BASE_URL + "/")
 
 
 class OpenAIClient:
@@ -33,9 +46,20 @@ class OpenAIClient:
         role_config: RoleConfig | None = None,
         timeout: float = 60.0,
         max_retries: int = 2,
+        *,
+        allow_env_api_key: bool = True,
     ) -> None:
-        self.api_key = api_key or os.getenv("OPENAI_API_KEY")
-        self.base_url = base_url or os.getenv("OPENAI_API_BASE")
+        self.base_url = resolve_base_url(base_url)
+        if (
+            api_key
+            and not (base_url and base_url.strip())
+            and is_custom_base(self.base_url)
+        ):
+            raise ConfigurationError(
+                "An explicit API key requires an explicit base URL for custom endpoints"
+            )
+        native = allow_env_api_key and not is_custom_base(self.base_url)
+        self.api_key = api_key or (os.getenv("OPENAI_API_KEY") if native else None)
         self.default_model = model_id or os.getenv("OPENAI_MODEL", "gpt-4o-mini")
         self.role_config = role_config
         self.max_retries = max_retries
@@ -43,9 +67,16 @@ class OpenAIClient:
             raise ConfigurationError(
                 "OPENAI_API_KEY is required unless an OpenAI-compatible base URL is configured"
             )
+        if not native and os.getenv("OPENAI_CUSTOM_HEADERS", "").strip():
+            raise ConfigurationError(
+                "OPENAI_CUSTOM_HEADERS cannot be used with compatible endpoints"
+            )
+        # The SDK reads OPENAI_BASE_URL and organization/project IDs for None.
         self.client = AsyncOpenAI(
             api_key=self.api_key or "not-required",
-            base_url=self.base_url,
+            base_url=self.base_url or _NATIVE_BASE_URL,
+            organization=None if native else "",
+            project=None if native else "",
             timeout=timeout,
             max_retries=max_retries,
         )
