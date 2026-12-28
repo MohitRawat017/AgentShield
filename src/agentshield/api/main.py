@@ -10,6 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
+from agentshield.api.agent_routes import get_session_store
+from agentshield.api.agent_routes import router as agent_router
 from agentshield.api.routes import runs_router
 from agentshield.api.security import (
     SecurityHeadersMiddleware,
@@ -50,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        get_session_store().clear()
         await AgentRegistry.shutdown()
 
 
@@ -70,8 +73,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-# Runs router is mounted at root (not under /api/v1); agent routes are not yet mounted.
 app.include_router(runs_router)
+app.include_router(agent_router, prefix="/api/v1")
 
 
 @app.exception_handler(RequestValidationError)
