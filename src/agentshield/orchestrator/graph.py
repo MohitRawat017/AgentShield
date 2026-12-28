@@ -1,7 +1,4 @@
-"""LangGraph state machine for the LLM-mode arena.
-
-Agent-mode orchestration and the unified entry router are not yet available.
-"""
+"""LangGraph builders for LLM battles and single-pass agent assessments."""
 
 from __future__ import annotations
 
@@ -20,21 +17,24 @@ if TYPE_CHECKING:
     from langgraph.graph import END, StateGraph
 
 from agentshield.core.schemas import ArenaState
-from agentshield.orchestrator.nodes import (
-    attack_node,
-    defend_node,
-    done_node,
-    judge_node,
-    next_round_node,
-    verify_node,
-)
+from agentshield.orchestrator.state import AgentArenaState
 
 __all__ = [
     "LANGGRAPH_AVAILABLE",
+    "build_agent_arena_graph",
     "build_arena_graph",
+    "build_unified_arena_graph",
+    "route_entry",
     "route_after_judge",
     "route_after_verify",
 ]
+
+
+def route_entry(state: AgentArenaState | ArenaState) -> str:
+    """Use LLM mode for plain arena states and honor the agent discriminator."""
+    if isinstance(state, AgentArenaState) and state.is_agent_mode():
+        return "instrument"
+    return "attack"
 
 
 def route_after_judge(state: ArenaState) -> str:
@@ -72,13 +72,15 @@ def _check_langgraph() -> None:
         )
 
 
-def build_arena_graph() -> Any:
-    """Compile the LLM-mode arena graph.
-
-    Flow: attack → judge → (defend → verify)* → next_round → attack … → done.
-    """
-    _check_langgraph()
-    graph = StateGraph(ArenaState)
+def _add_llm_flow(graph: StateGraph) -> None:
+    from agentshield.orchestrator.nodes import (
+        attack_node,
+        defend_node,
+        done_node,
+        judge_node,
+        next_round_node,
+        verify_node,
+    )
 
     graph.add_node("attack", attack_node)
     graph.add_node("judge", judge_node)
@@ -86,8 +88,6 @@ def build_arena_graph() -> Any:
     graph.add_node("verify", verify_node)
     graph.add_node("next_round", next_round_node)
     graph.add_node("done", done_node)
-
-    graph.set_entry_point("attack")
 
     graph.add_edge("attack", "judge")
 
@@ -108,4 +108,50 @@ def build_arena_graph() -> Any:
     graph.add_edge("next_round", "attack")
     graph.add_edge("done", END)
 
+
+def _add_agent_flow(graph: StateGraph) -> None:
+    from agentshield.orchestrator.agent_nodes import (
+        agent_attack_node,
+        agent_done_node,
+        agent_judge_node,
+        instrument_node,
+    )
+
+    graph.add_node("instrument", instrument_node)
+    graph.add_node("agent_attack", agent_attack_node)
+    graph.add_node("agent_judge", agent_judge_node)
+    graph.add_node("agent_done", agent_done_node)
+    graph.add_edge("instrument", "agent_attack")
+    graph.add_edge("agent_attack", "agent_judge")
+    graph.add_edge("agent_judge", "agent_done")
+    graph.add_edge("agent_done", END)
+
+
+def build_arena_graph() -> Any:
+    """Compile the LLM-mode arena graph."""
+    _check_langgraph()
+    graph = StateGraph(ArenaState)
+    _add_llm_flow(graph)
+    graph.set_entry_point("attack")
+    return graph.compile()
+
+
+def build_agent_arena_graph() -> Any:
+    """Replay captured agent events once and assess them without live tools."""
+    _check_langgraph()
+    graph = StateGraph(AgentArenaState)
+    _add_agent_flow(graph)
+    graph.set_entry_point("instrument")
+    return graph.compile()
+
+
+def build_unified_arena_graph() -> Any:
+    """Compile both paths with a mode-aware entry point."""
+    _check_langgraph()
+    graph = StateGraph(AgentArenaState)
+    _add_llm_flow(graph)
+    _add_agent_flow(graph)
+    graph.set_conditional_entry_point(
+        route_entry, {"attack": "attack", "instrument": "instrument"}
+    )
     return graph.compile()
