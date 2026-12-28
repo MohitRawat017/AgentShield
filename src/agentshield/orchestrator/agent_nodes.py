@@ -8,7 +8,12 @@ from uuid import UUID
 
 from agentshield.agents.agent_judge import AgentJudge
 from agentshield.agents.instrumented import InstrumentedAgent
-from agentshield.core.agent_schemas import AgentEvent, CapturedEvents, SpeechRecord
+from agentshield.core.agent_schemas import (
+    AgentEvent,
+    CapturedEvents,
+    SpeechRecord,
+    event_fingerprint,
+)
 from agentshield.orchestrator.state import AgentArenaState
 
 __all__ = [
@@ -55,7 +60,16 @@ async def agent_attack_node(state: AgentArenaState) -> dict[str, Any]:
     )
     unique: dict[UUID, AgentEvent] = {}
     for event in chain(state.agent_events, snapshot):
-        unique.setdefault(event.id, event)
+        previous = unique.get(event.id)
+        if previous is None:
+            unique[event.id] = event
+            continue
+        try:
+            identical = event_fingerprint(previous) == event_fingerprint(event)
+        except Exception:
+            raise ValueError("Invalid agent event payload.") from None
+        if not identical:
+            raise ValueError("Conflicting agent events share an ID.")
     return {
         "state": "AGENT_ATTACK",
         "status": "ONGOING",

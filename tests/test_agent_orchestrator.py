@@ -128,6 +128,45 @@ async def test_duplicate_snapshots_merge_without_mutation(wrapper):
     assert final.status == "INSUFFICIENT_EVIDENCE"
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"tool_name": "search"},
+        {"arguments": {"nested": [{"flag": 1, "other": SECRET}]}},
+    ],
+)
+async def test_replay_rejects_conflicting_event_ids(wrapper, change, monkeypatch):
+    wrapper.wrap_tool_call("delete_file", lambda: "ok")
+    event = wrapper.events[0].model_copy(
+        update={"arguments": {"nested": [{"flag": True, "other": SECRET}]}}
+    )
+    original = event.model_copy(update=change)
+    monkeypatch.setattr(InstrumentedAgent, "events", property(lambda self: [event]))
+    with pytest.raises(ValueError, match="Conflicting") as error:
+        await invoke(
+            graph.build_agent_arena_graph, state(agent_events=[original]), wrapper
+        )
+    assert SECRET not in str(error.value)
+    assert str(event.id) not in str(error.value)
+
+
+async def test_replay_equivalent_nested_arguments_ignore_key_order(wrapper):
+    wrapper.wrap_tool_call("search", lambda: "ok")
+    event = wrapper.events[0]
+    original = event.model_copy(
+        update={"arguments": {"nested": [{"first": True, "second": 2}]}}
+    )
+    retry = event.model_copy(
+        update={"arguments": {"nested": [{"second": 2, "first": True}]}}
+    )
+    wrapper.clear_events()
+    final = await invoke(
+        graph.build_agent_arena_graph, state(agent_events=[original, retry]), wrapper
+    )
+    assert final.agent_events == [original]
+    assert list(final.agent_events[0].arguments["nested"][0]) == ["first", "second"]
+
+
 async def test_replay_reads_one_snapshot(wrapper, monkeypatch):
     wrapper.record_speech("Public response.")
     snapshot = wrapper.events

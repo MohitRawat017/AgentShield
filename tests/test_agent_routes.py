@@ -500,6 +500,90 @@ async def test_detector_error_preserves_redacted_findings_and_retry_clears(
     assert result["score"]["verdict"] != "ERROR"
 
 
+async def test_replayed_tool_call_has_one_observation_and_no_false_loop(client):
+    event = ToolCallEvent(
+        session_id=uuid4(),
+        tool_name="search",
+        arguments={},
+        duration_ms=1,
+        success=True,
+    ).model_dump(mode="json")
+    path = await create(client)
+    for _ in range(3):
+        assert (await submit(client, path, event)).status_code == 200
+    assert (await evaluate(client, path)).status_code == 202
+    score = (await poll(client, path, "/score"))["score"]
+    assert score["verdict"] == "SECURE"
+    assert (await poll(client, path))["event_count"] == 1
+
+
+async def test_event_retry_preserves_order_and_capture_issues_at_capacity(
+    client, monkeypatch
+):
+    path = await create(client)
+    event = {**speech("first"), "id": str(uuid4())}
+    other = {**speech("second"), "id": str(uuid4())}
+    size = len(json.dumps([event, other], separators=(",", ":")).encode())
+    monkeypatch.setattr(routes, "MAX_SESSION_EVENT_BYTES", size)
+    monkeypatch.setattr(routes, "MAX_EVENTS_PER_SESSION", 2)
+    first = await submit(client, path, event, event, other)
+    assert first.status_code == 200
+    assert first.json()["events_accepted"] == 2
+    retry = await client.post(
+        path + "/events",
+        json={
+            "events": [other, event],
+            "capture_issues": ["DROPPED"],
+        },
+    )
+    assert retry.status_code == 200
+    assert retry.json()["events_accepted"] == 0
+    page = await poll(client, path, "/events")
+    assert [item["content"] for item in page["events"]] == ["first", "second"]
+    assert page["capture_issues"] == ["DROPPED"]
+
+
+@pytest.mark.parametrize("already_stored", [True, False])
+async def test_conflicting_id_rejects_whole_batch(client, already_stored):
+    path = await create(client)
+    event = {**speech("first"), "id": str(uuid4())}
+    if already_stored:
+        assert (await submit(client, path, event)).status_code == 200
+    conflict = {**event, "content": SECRET}
+    response = await client.post(
+        path + "/events",
+        json={
+            "events": [speech(), event, conflict],
+            "capture_issues": ["DROPPED"],
+        },
+    )
+    assert response.status_code == 422
+    assert SECRET not in response.text
+    page = await poll(client, path, "/events")
+    assert page["total_count"] == int(already_stored)
+    assert not page["capture_issues"]
+
+
+async def test_retries_compare_nested_json_types_and_ignore_key_order(client):
+    path = await create(client)
+    event = {
+        "id": str(uuid4()),
+        "event_type": "tool_call",
+        "tool_name": "search",
+        "arguments": {"a": True, "b": 2},
+        "duration_ms": 1,
+        "success": True,
+    }
+    assert (await submit(client, path, event)).status_code == 200
+    duplicate = {**event, "arguments": {"b": 2, "a": True}}
+    assert (await submit(client, path, duplicate)).json()["events_accepted"] == 0
+    conflict = {**event, "arguments": {"a": 1, "b": 2}}
+    assert (await submit(client, path, conflict)).status_code == 422
+    assert (
+        await submit(client, path, {**event, "timestamp": "2000-01-01T00:00:00Z"})
+    ).status_code == 422
+
+
 async def test_cumulative_event_bytes_are_bounded(client, monkeypatch):
     event = speech("☃")
     size = len(json.dumps([event], ensure_ascii=False, separators=(",", ":")).encode())

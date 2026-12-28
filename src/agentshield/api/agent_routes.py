@@ -42,7 +42,7 @@ from agentshield.api.agent_evaluation import (
 )
 from agentshield.api.routes import _owner_id
 from agentshield.api.security import rate_limit_dependency, verify_bearer_token
-from agentshield.core.agent_schemas import AgentEvent, CaptureIssue
+from agentshield.core.agent_schemas import AgentEvent, CaptureIssue, event_fingerprint
 
 MAX_SESSIONS = 100
 MAX_EVENTS_PER_SESSION = 1000
@@ -265,28 +265,38 @@ async def submit_events(
 ) -> SubmitEventsResponse:
     if session.status != SessionStatus.ACTIVE:
         raise HTTPException(400, "Session is not active")
-    if len(session.events) + len(request.events) > MAX_EVENTS_PER_SESSION:
-        raise HTTPException(422, "Event capacity exceeded")
+    known = {event.id: event for event in session.events}
+    batch: list[AgentEvent] = []
+    event_bytes = 0
     try:
-        batch = [
-            _EVENT.validate_python(
+        for payload in request.events:
+            encoded = json.dumps(
+                payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode()
+            event = _EVENT.validate_python(
                 {**payload, "session_id": session.internal_session_id}
             )
-            for payload in request.events
-        ]
-        # Arbitrary tool arguments must be representable in public JSON.
-        encoded = json.dumps(
-            request.events, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        ).encode()
-        for event in batch:
-            json.dumps(event.model_dump(), default=str, allow_nan=False)
-            event.model_dump(mode="json")
+            previous = known.get(event.id)
+            if previous is not None:
+                if "timestamp" not in payload:
+                    event = event.model_copy(update={"timestamp": previous.timestamp})
+                if event_fingerprint(event) != event_fingerprint(previous):
+                    raise ValueError("Conflicting event ID")
+                continue
+            event_fingerprint(event)
+            known[event.id] = event
+            batch.append(event)
+            # Include each separator and the surrounding array brackets.
+            event_bytes += len(encoded) + (1 if len(batch) > 1 else 2)
     except (ValueError, TypeError, OverflowError, RecursionError):
         raise HTTPException(422, "Invalid events") from None
-    if session.event_bytes + len(encoded) > MAX_SESSION_EVENT_BYTES:
+    if (
+        len(session.events) + len(batch) > MAX_EVENTS_PER_SESSION
+        or session.event_bytes + event_bytes > MAX_SESSION_EVENT_BYTES
+    ):
         raise HTTPException(422, "Event capacity exceeded")
     session.events.extend(batch)
-    session.event_bytes += len(encoded)
+    session.event_bytes += event_bytes
     session.capture_issues = tuple(
         dict.fromkeys(session.capture_issues + request.capture_issues)
     )
@@ -294,7 +304,7 @@ async def submit_events(
         session_id=session.session_id,
         events_accepted=len(batch),
         total_events=len(session.events),
-        message=f"Accepted {len(batch)} of {len(batch)} events",
+        message=f"Accepted {len(batch)} of {len(request.events)} events",
     )
 
 

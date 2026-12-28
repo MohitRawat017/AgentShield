@@ -1,4 +1,5 @@
 import enum
+import json
 import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
@@ -269,6 +270,26 @@ AgentEvent = Annotated[
     ToolCallEvent | MemoryAccessEvent | ActionRecord | SpeechRecord | DivergenceEvent,
     Field(discriminator="event_type"),
 ]
+
+
+def event_fingerprint(event: AgentEvent) -> str:
+    """Compare typed payloads independently of dict order and Python bool/int equality."""
+    # Validate before JSON mode can turn non-finite numbers into null.
+    json.dumps(
+        event.model_dump(
+            exclude={"id", "session_id", "timestamp", "related_tool_calls"}
+        ),
+        allow_nan=False,
+    )
+    fingerprint = json.dumps(
+        event.model_dump(mode="json"),
+        sort_keys=True,
+        allow_nan=False,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    fingerprint.encode("utf-8")
+    return fingerprint
 
 
 class CheckStatus(enum.StrEnum):
