@@ -1,0 +1,63 @@
+name: Python CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          version: "0.13.0"
+          enable-cache: false
+
+      - name: Install frozen development dependencies
+        run: uv sync --frozen --extra dev --python "$UV_PYTHON"
+
+      - name: Verify interpreter and lockfile
+        run: |
+          uv run --no-sync --offline python - <<'PY'
+          import os
+          import sys
+
+          print(sys.version)
+          actual = f"{sys.version_info.major}.{sys.version_info.minor}"
+          if actual != os.environ["UV_PYTHON"]:
+              raise SystemExit(f"Expected Python {os.environ['UV_PYTHON']}, got {actual}")
+          PY
+          uv lock --check --offline
+
+      - name: Check lint and formatting
+        run: |
+          uv run --no-sync --offline ruff check .
+          uv run --no-sync --offline ruff format --check .
+
+      - name: Check types
+        run: uv run --no-sync --offline mypy src/
+
+      - name: Run offline tests and measure coverage
+        run: uv run --no-sync --offline pytest --cov=agentshield --cov-report=term-missing
+
+      - name: Publish coverage summary
+        run: |
+          echo "## Python $UV_PYTHON coverage" >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync --offline coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
