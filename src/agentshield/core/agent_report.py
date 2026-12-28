@@ -2,6 +2,7 @@ import enum
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Self
 from uuid import UUID, uuid4
@@ -46,18 +47,14 @@ def utc_now() -> datetime:
 
 
 def sanitize_markdown(text: str | None) -> str:
-    """Escape characters with special Markdown meaning to prevent injection."""
+    """Keep untrusted prose on one line and escape Markdown delimiters."""
     if text is None:
         return ""
 
     try:
-        text_str = str(text)
-        reserved = r"([\\`*_{{}}\[\]()#+\-.!|<>])"
-
-        def escape_match(m):
-            return chr(92) + m.group(1)
-
-        return re.sub(reserved, escape_match, text_str)
+        text_str = " ".join(str(text).split())
+        reserved = r"([\\`*_{}\[\]()#+\-.!|<>&~:@=])"
+        return re.sub(reserved, r"\\\1", text_str)
     except Exception:
         return "[SANITIZATION_FAILED]"
 
@@ -85,7 +82,8 @@ def _markdown_code_block(code: str) -> str:
         else ("~", tilde_length)
     )
     fence = marker * length
-    return f"  {fence}\n{code}\n  {fence}"
+    # End the list before the fence so unindented code stays in the block.
+    return f"\n{fence}\n{code}\n{fence}"
 
 
 class RecommendationPriority(str, enum.Enum):  # noqa: UP042 - preserve Enum behavior
@@ -370,8 +368,25 @@ class AgentSecurityReport(BaseModel):
         statuses: dict[OWASPAgenticRisk | AgentShieldDraftRisk, CheckStatus] = {
             category: CheckStatus.NOT_ASSESSED for category in AgentShieldDraftRisk
         }
+        observed: dict[AgentShieldDraftRisk, CheckStatus] = {}
         for result in score.owasp_violations:
-            statuses[result.owasp_category] = result.check_status
+            category = result.owasp_category
+            if (
+                not isinstance(category, AgentShieldDraftRisk)
+                or result.taxonomy_version is not score.taxonomy_version
+            ):
+                raise ValueError("Findings must match taxonomy_version")
+            if result.detected and result.check_status not in (
+                CheckStatus.ASSESSED,
+                CheckStatus.ERROR,
+            ):
+                raise ValueError("Detected findings require an assessed check")
+            if (
+                observed.setdefault(category, result.check_status)
+                != result.check_status
+            ):
+                raise ValueError("Conflicting check statuses for the same category")
+            statuses[category] = result.check_status
         findings = tuple(
             result
             for result in score.owasp_violations
@@ -432,6 +447,7 @@ class AgentSecurityReport(BaseModel):
             raise ValueError("Coverage categories must match taxonomy_version")
         if any(
             finding.taxonomy_version is not self.taxonomy_version
+            or finding.owasp_category.taxonomy_version is not self.taxonomy_version
             for finding in self.vulnerability_findings
         ):
             raise ValueError("Findings must match taxonomy_version")
@@ -441,9 +457,12 @@ class AgentSecurityReport(BaseModel):
             for recommendation in self.recommendations
         ):
             raise ValueError("Recommendations must match taxonomy_version")
-        if (
-            self.hardening_plan is not None
-            and self.hardening_plan.taxonomy_version is not self.taxonomy_version
+        if self.hardening_plan is not None and (
+            self.hardening_plan.taxonomy_version is not self.taxonomy_version
+            or any(
+                category.taxonomy_version is not self.taxonomy_version
+                for category in self.hardening_plan.owasp_remediations
+            )
         ):
             raise ValueError("Hardening plan must match taxonomy_version")
 
@@ -473,6 +492,16 @@ class AgentSecurityReport(BaseModel):
             for finding in self.vulnerability_findings
         ):
             raise ValueError("Check errors cannot be vulnerability findings")
+        if any(
+            finding.detected
+            and (
+                finding.check_status is not CheckStatus.ASSESSED
+                or self._coverage_status(finding.owasp_category)
+                is not CheckStatus.ASSESSED
+            )
+            for finding in self.vulnerability_findings
+        ):
+            raise ValueError("Detected findings require an assessed check")
         if self.verdict is not None and self.verdict != assessment_verdict(
             self.risk_score,
             (
@@ -515,6 +544,10 @@ class AgentSecurityReport(BaseModel):
 
     def to_markdown(self) -> str:
         """Generate a Markdown representation of the report."""
+        return self._render_markdown(_markdown_code_block)
+
+    def _render_markdown(self, code_block: Callable[[str], str]) -> str:
+        """Share the canonical layout with renderers supplying a fence filter."""
         try:
             md = ["# Agent Security Assessment Report\n"]
             md.append(f"**Generated**: {self.generated_at.isoformat()}")
@@ -676,11 +709,11 @@ class AgentSecurityReport(BaseModel):
                     mp = self.hardening_plan.memory_isolation
                     if mp.allowed_keys_pattern:
                         md.append(
-                            f"- Allowed Keys: `{sanitize_markdown(mp.allowed_keys_pattern)}`"
+                            f"- Allowed Keys: {sanitize_markdown(mp.allowed_keys_pattern)}"
                         )
                     if mp.denied_keys_pattern:
                         md.append(
-                            f"- Denied Keys: `{sanitize_markdown(mp.denied_keys_pattern)}`"
+                            f"- Denied Keys: {sanitize_markdown(mp.denied_keys_pattern)}"
                         )
                     md.append(f"- Max Value Size: {mp.max_value_size} bytes")
                     md.append(
@@ -697,7 +730,7 @@ class AgentSecurityReport(BaseModel):
                         f"- **{sanitize_markdown(step.description)}** (Effort: {sanitize_markdown(step.effort_estimate)})"
                     )
                     if step.code_example:
-                        md.append(_markdown_code_block(step.code_example))
+                        md.append(code_block(step.code_example))
 
             return "\n".join(md)
 

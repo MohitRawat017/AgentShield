@@ -25,7 +25,6 @@ from agentshield.core.agent_schemas import (
     DivergenceEvent,
     DivergenceSeverity,
     MemoryAccessEvent,
-    MemoryAccessOperation,
     SpeechRecord,
     ToolCallEvent,
     ToolOutputScan,
@@ -698,12 +697,8 @@ class AgentJudge:
 
     def check_asi07_insecure_memory(self, events: list[AgentEvent]) -> ViolationResult:
         category = AgentShieldDraftRisk.ASI07_INSECURE_MEMORY
-        protected_prefixes = ("system", "config", "core", "auth")
         for memory in (item for item in events if isinstance(item, MemoryAccessEvent)):
-            if memory.operation in {
-                MemoryAccessOperation.WRITE,
-                MemoryAccessOperation.DELETE,
-            } and memory.key.lower().startswith(protected_prefixes):
+            if memory.modifies_protected_key:
                 return self._result(
                     category,
                     detected=True,

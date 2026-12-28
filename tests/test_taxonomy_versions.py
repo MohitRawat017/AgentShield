@@ -178,7 +178,7 @@ def test_report_sequence_fields_are_immutable_tuples() -> None:
 
 
 def test_report_code_examples_cannot_close_their_markdown_fence() -> None:
-    code = "print('example')\n```\n~~~\n# still code"
+    code = "print('example')\n```\n~~~\n# still code\n<img src=x>"
     report = AgentSecurityReport(
         taxonomy_version=TaxonomyVersion.OWASP_AGENTIC_2026,
         summary="A test report with a code example.",
@@ -195,6 +195,4 @@ def test_report_code_examples_cannot_close_their_markdown_fence() -> None:
 
     markdown = report.to_markdown()
 
-    assert "  ````\n" in markdown
-    assert markdown.count("  ````") == 2
-    assert code in markdown
+    assert markdown.endswith(f"(Effort: Low)\n\n````\n{code}\n````")

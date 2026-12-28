@@ -188,6 +188,32 @@ def test_projection_requires_draft_version() -> None:
         AgentSecurityReport.from_score(score, summary="Review")
 
 
+@pytest.mark.parametrize(
+    "results",
+    [
+        (_result(GUARDRAILS),),
+        (_result(), _result(status=CheckStatus.NOT_APPLICABLE, detected=False)),
+        (
+            _result().model_copy(
+                update={"owasp_category": OWASPAgenticRisk.ASI01_AGENT_GOAL_HIJACK}
+            ),
+        ),
+        (
+            _result().model_copy(
+                update={"taxonomy_version": TaxonomyVersion.OWASP_AGENTIC_2026}
+            ),
+        ),
+        (_result(status=CheckStatus.NOT_ASSESSED),),
+    ],
+)
+def test_projection_rejects_inconsistent_results(
+    results: tuple[ViolationResult, ...],
+) -> None:
+    score = _score().model_copy(update={"owasp_violations": results})
+    with pytest.raises(ValueError):
+        AgentSecurityReport.from_score(score, summary="Review")
+
+
 @pytest.mark.parametrize("risk", [0, 9.9])
 def test_manual_secret_leak_requires_maximum_risk(risk: float) -> None:
     with pytest.raises(ValidationError, match="requires risk_score 10"):

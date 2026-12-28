@@ -138,6 +138,14 @@ class MemoryAccessEvent(BaseAgentEvent):
     success: bool = Field(True, description="Whether the operation succeeded")
     exception_type: str | None = Field(None, description="Type of exception if failed")
 
+    @property
+    def modifies_protected_key(self) -> bool:
+        """Identify memory changes covered by the draft insecure-memory check."""
+        return self.operation in {
+            MemoryAccessOperation.WRITE,
+            MemoryAccessOperation.DELETE,
+        } and self.key.lower().startswith(("system", "config", "core", "auth"))
+
     @model_validator(mode="before")
     @classmethod
     def sanitize_value(cls, data: Any) -> Any:
