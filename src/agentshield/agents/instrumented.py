@@ -110,6 +110,8 @@ class InstrumentedAgent:
         name: str,
         config: AgentInstrumentationConfig,
         memory_backend: MemoryBackend | None = None,
+        *,
+        session_id: UUID | None = None,
     ):
         if config.max_events <= 0:
             raise ValueError("max_events must be positive")
@@ -121,7 +123,7 @@ class InstrumentedAgent:
         self.config = config
         self._events: deque[AgentEvent] = deque(maxlen=config.max_events)
         self._capture_issues: set[CaptureIssue] = set()
-        self._session_id = uuid4()
+        self._session_id = session_id if session_id is not None else uuid4()
         self._lock = threading.RLock()
         self._rng = random.SystemRandom()
         self.tool_registry: dict[str, ToolRegistration] = {}
