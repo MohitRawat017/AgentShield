@@ -913,3 +913,28 @@ def test_all_sensitive_varargs_are_masked(instrumented_agent) -> None:
         "******",
         "******",
     ]
+
+
+@pytest.mark.asyncio
+async def test_async_tool_cancellation(instrumented_agent) -> None:
+    cancellation = asyncio.CancelledError()
+
+    async def tool():
+        raise cancellation
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await instrumented_agent.wrap_tool_call("tool", tool)
+    assert caught.value is cancellation
+    assert all(not event.success for event in instrumented_agent.tool_calls)
+    assert instrumented_agent.tool_calls or instrumented_agent.events.capture_issues
+
+
+def test_recording_failure_preserves_tool_exception(instrumented_agent) -> None:
+    error = ValueError("tool failure")
+    tool = Mock(side_effect=error)
+    with patch.object(instrumented_agent, "_add_event", side_effect=RuntimeError()):
+        for _ in range(MAX_RECORDING_FAILURES + 1):
+            with pytest.raises(ValueError) as caught:
+                instrumented_agent.wrap_tool_call("tool", tool)
+            assert caught.value is error
+    assert CaptureIssue.RECORDING_FAILED in instrumented_agent.events.capture_issues

@@ -14,7 +14,7 @@ import random
 import re
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,6 +27,7 @@ from agentshield.agents.errors import InstrumentationFailureError, ToolIntercept
 from agentshield.agents.tool_output import scan_tool_output
 from agentshield.core.agent_schemas import (
     MAX_MEMORY_KEY_LENGTH,
+    MAX_TOOL_NAME_LENGTH,
     MAX_VALUE_PREVIEW_LENGTH,
     ActionRecord,
     AgentEvent,
@@ -38,6 +39,7 @@ from agentshield.core.agent_schemas import (
     MemoryAccessOperation,
     SpeechRecord,
     ToolCallEvent,
+    ToolOutputScan,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,6 +103,20 @@ class ToolCallStats:
     error_count: int = 0
 
 
+@dataclass(frozen=True)
+class _Observation:
+    start: float
+    name: str
+    masked: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    success: bool
+    exception_type: str | None
+    scan: ToolOutputScan | None
+
+
 class InstrumentedAgent:
     """Wrapper that instruments an agent with security event telemetry."""
 
@@ -123,6 +139,10 @@ class InstrumentedAgent:
         self.config = config
         self._events: deque[AgentEvent] = deque(maxlen=config.max_events)
         self._capture_issues: set[CaptureIssue] = set()
+        self._pending: OrderedDict[UUID, _Observation] = OrderedDict()
+        self._completed: OrderedDict[UUID, tuple[_Observation, _Outcome]] = (
+            OrderedDict()
+        )
         self._session_id = session_id if session_id is not None else uuid4()
         self._lock = threading.RLock()
         self._rng = random.SystemRandom()
@@ -142,7 +162,13 @@ class InstrumentedAgent:
     @property
     def events(self) -> CapturedEvents:
         with self._lock:
-            return CapturedEvents(self._events, tuple(sorted(self._capture_issues)))
+            return CapturedEvents(self._events, self._snapshot_issues())
+
+    def _snapshot_issues(self) -> tuple[CaptureIssue, ...]:
+        issues = self._capture_issues.copy()
+        if self._pending:
+            issues.add(CaptureIssue.MISSING)
+        return tuple(sorted(issues))
 
     @property
     def tool_calls(self) -> list[ToolCallEvent]:
@@ -163,13 +189,21 @@ class InstrumentedAgent:
         with self._lock:
             self._events.clear()
             self._capture_issues.clear()
+            self._pending.clear()
+            self._completed.clear()
 
     def get_events_since(self, timestamp: datetime) -> CapturedEvents:
         with self._lock:
             return CapturedEvents(
                 (e for e in self._events if e.timestamp > timestamp),
-                tuple(sorted(self._capture_issues)),
+                self._snapshot_issues(),
             )
+
+    def mark_capture_issue(self, issue: CaptureIssue) -> None:
+        """Flag incomplete capture for this wrapper until events are cleared."""
+        self._mark_issue(
+            issue if isinstance(issue, CaptureIssue) else CaptureIssue.RECORDING_FAILED
+        )
 
     def _mark_issue(self, issue: CaptureIssue) -> None:
         with self._lock:
@@ -345,6 +379,131 @@ class InstrumentedAgent:
                 "keyword": dict.fromkeys(kwargs, "******"),
             }
 
+    def begin_tool_observation(
+        self, run_id: UUID, tool_name: str, *, arguments: dict[str, Any] | None = None
+    ) -> None:
+        """Track a run ID within this wrapper. None means no arguments supplied."""
+        with self._lock:
+            try:
+                if not self.config.enable_tool_interception:
+                    self._mark_issue(CaptureIssue.MISSING)
+                    return
+                if (
+                    type(run_id) is not UUID
+                    or type(tool_name) is not str
+                    or not (0 < len(tool_name) <= MAX_TOOL_NAME_LENGTH)
+                ):
+                    raise ValueError
+                masked: dict[str, Any] = {}
+                if tool_name in self.tool_registry and arguments is not None:
+                    if (
+                        type(arguments) is not dict
+                        or len(arguments) > 64
+                        or any(
+                            type(key) is not str or len(key) > 256 for key in arguments
+                        )
+                    ):
+                        self._mark_issue(CaptureIssue.TRUNCATED)
+                    else:
+                        masked = self._get_masked_arguments(
+                            tool_name, (), arguments, self._capture_issues
+                        )
+                previous = self._pending.get(run_id)
+                if run_id in self._completed:
+                    previous = self._completed[run_id][0]
+                if previous:
+                    if (previous.name, previous.masked) != (tool_name, masked):
+                        self._pending.pop(run_id, None)
+                        self._mark_issue(CaptureIssue.RECORDING_FAILED)
+                    return
+                if len(self._pending) >= self.config.max_events:
+                    self._pending.popitem(last=False)
+                    self._mark_issue(CaptureIssue.DROPPED)
+                self._pending[run_id] = _Observation(
+                    time.perf_counter(), tool_name, masked
+                )
+            except Exception:
+                self._mark_issue(CaptureIssue.RECORDING_FAILED)
+
+    def finish_tool_observation(
+        self,
+        run_id: UUID,
+        *,
+        result: Any = None,
+        success: bool | None = True,
+        exception_type: str | None = None,
+    ) -> None:
+        """Record one outcome per run. Unknown success (None) marks capture missing."""
+        with self._lock:
+            try:
+                if type(run_id) is not UUID:
+                    raise ValueError
+                pending = self._pending.pop(run_id, None)
+                previous = self._completed.get(run_id)
+                if not (pending or previous) or type(success) is not bool:
+                    self._mark_issue(CaptureIssue.MISSING)
+                    return
+                if not success and exception_type is None:
+                    exception_type = "ToolError"
+                if exception_type is not None and (
+                    success
+                    or type(exception_type) is not str
+                    or len(exception_type) > 256
+                    or not exception_type.isidentifier()
+                ):
+                    raise ValueError
+                duration_ms = (
+                    (time.perf_counter() - pending.start) * 1000 if pending else 0.0
+                )
+                scan = (
+                    scan_tool_output(result) if success or result is not None else None
+                )
+                terminal = _Outcome(success, exception_type, scan)
+                if previous:
+                    if previous[1] != terminal:
+                        self._mark_issue(CaptureIssue.RECORDING_FAILED)
+                    return
+                assert pending is not None
+                if len(self._completed) >= self.config.max_events:
+                    self._completed.popitem(last=False)
+                    self._mark_issue(CaptureIssue.DROPPED)
+                self._completed[run_id] = (pending, terminal)
+                self._emit_tool_event(
+                    pending.name,
+                    duration_ms,
+                    pending.masked,
+                    scan,
+                    success,
+                    exception_type,
+                    set(),
+                )
+            except Exception:
+                self._mark_issue(CaptureIssue.RECORDING_FAILED)
+
+    def _emit_tool_event(
+        self,
+        name: str,
+        duration_ms: float,
+        masked: dict[str, Any],
+        scan: ToolOutputScan | None,
+        success: bool,
+        exception_type: str | None,
+        issues: set[CaptureIssue],
+    ) -> None:
+        if scan is not None and not scan.complete:
+            issues.add(CaptureIssue.SCAN_INCOMPLETE)
+        event = ToolCallEvent(
+            session_id=self._session_id,
+            tool_name=name,
+            arguments=masked,
+            result=None,
+            output_scan=scan,
+            duration_ms=duration_ms,
+            success=success,
+            exception_type=exception_type,
+        )
+        self._add_event(event, issues)
+
     def _record_tool_call_event(
         self,
         tool_name: str,
@@ -357,24 +516,19 @@ class InstrumentedAgent:
     ) -> None:
         try:
             if self.config.enable_tool_interception:
-                duration_ms = (time.perf_counter() - start_time) * 1000
                 issues: set[CaptureIssue] = set()
-                output_scan = scan_tool_output(result) if success else None
-                if output_scan is not None and not output_scan.complete:
-                    issues.add(CaptureIssue.SCAN_INCOMPLETE)
-                full_args = self._get_masked_arguments(tool_name, args, kwargs, issues)
-
-                event = ToolCallEvent(
-                    session_id=self._session_id,
-                    tool_name=tool_name,
-                    arguments=full_args,
-                    result=None,
-                    output_scan=output_scan,
-                    duration_ms=duration_ms,
-                    success=success,
-                    exception_type=exception_type,
+                duration_ms = (time.perf_counter() - start_time) * 1000
+                scan = scan_tool_output(result) if success else None
+                masked = self._get_masked_arguments(tool_name, args, kwargs, issues)
+                self._emit_tool_event(
+                    tool_name,
+                    duration_ms,
+                    masked,
+                    scan,
+                    success,
+                    exception_type,
+                    issues,
                 )
-                self._add_event(event, issues)
             else:
                 self._mark_issue(CaptureIssue.MISSING)
         except Exception as e:
@@ -386,7 +540,7 @@ class InstrumentedAgent:
                 f"Failed to record tool call (failures: "
                 f"{self._recording_failures}): {type(e).__name__}"
             )
-            if self._recording_failures > MAX_RECORDING_FAILURES:
+            if success and self._recording_failures > MAX_RECORDING_FAILURES:
                 raise InstrumentationFailureError(
                     f"Instrumentation failed too many times "
                     f"({self._recording_failures})"
@@ -459,10 +613,10 @@ class InstrumentedAgent:
         try:
             result = func(*args, **kwargs)
             return result
-        except Exception as e:
+        except BaseException as e:
             success = False
             exception_type = type(e).__name__
-            raise e
+            raise
         finally:
             self._record_tool_call_event(
                 tool_name, start_time, args, kwargs, result, success, exception_type
@@ -479,10 +633,10 @@ class InstrumentedAgent:
         try:
             result = await func(*args, **kwargs)
             return result
-        except Exception as e:
+        except BaseException as e:
             success = False
             exception_type = type(e).__name__
-            raise e
+            raise
         finally:
             self._record_tool_call_event(
                 tool_name, start_time, args, kwargs, result, success, exception_type

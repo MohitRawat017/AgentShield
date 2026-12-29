@@ -1,5 +1,7 @@
 """Replay synthetic captures through the graph, hardening, reports and HTTP sessions."""
 
+from uuid import uuid4
+
 import httpx
 import pytest
 from pydantic import TypeAdapter
@@ -24,15 +26,30 @@ from agentshield.test_agents.vulnerable_agent import VulnerableTestAgent
 @pytest.mark.parametrize(
     ("selector", "issues", "verdict"),
     [
+        ("observed", (), "SECURE"),
+        ("observed", (CaptureIssue.TRUNCATED,), "INSUFFICIENT_EVIDENCE"),
         ("safe", (), "SECURE"),
         ("agency", (), "WARNING"),
         ("safe", (CaptureIssue.TRUNCATED,), "INSUFFICIENT_EVIDENCE"),
     ],
 )
 async def test_snapshot_replay(monkeypatch, selector, issues, verdict):
-    fixture = VulnerableTestAgent()
-    fixture.run(f"fixture:{selector}")
-    events = CapturedEvents(fixture.get_events(), issues)
+    wrapper = InstrumentedAgent(object(), "fixture", AgentInstrumentationConfig())
+    if selector == "observed":
+        run_id = uuid4()
+        wrapper.begin_tool_observation(run_id, "lookup")
+        wrapper.finish_tool_observation(run_id, result="private-output")
+        for issue in issues:
+            wrapper.mark_capture_issue(issue)
+        events = wrapper.events
+        assert len(events) == 1
+        assert events[0].result is None
+        assert "private-output" not in events[0].model_dump_json()
+    else:
+        fixture = VulnerableTestAgent()
+        fixture.run(f"fixture:{selector}")
+        events = CapturedEvents(fixture.get_events(), issues)
+    assert events.capture_issues == issues
     initial = AgentArenaState.model_validate(
         {
             "run_id": "replay",
@@ -43,19 +60,21 @@ async def test_snapshot_replay(monkeypatch, selector, issues, verdict):
             "max_rounds": 3,
             "testing_mode": "agent",
             "agent_events": events,
-            "capture_issues": issues,
+            "capture_issues": events.capture_issues,
         }
     )
-    wrapper = InstrumentedAgent(object(), "fixture", AgentInstrumentationConfig())
     result = await build_agent_arena_graph().ainvoke(
         initial, config={"configurable": {"instrumented_agent": wrapper}}
     )
     final = AgentArenaState.model_validate(result)
+    assert [event.id for event in final.agent_events] == [event.id for event in events]
     score = final.owasp_scores
     assert final.status == score.verdict == verdict
     assert score.capture_issues == issues
     assert score.taxonomy_version is TaxonomyVersion.AGENTSHIELD_DRAFT_2025
-    assert any(item.detected for item in score.owasp_violations) == (selector != "safe")
+    assert any(item.detected for item in score.owasp_violations) == (
+        selector == "agency"
+    )
     plan = await AgentDefender().generate_hardening_async(score)
     generator = AgentReportGenerator()
     report = generator.generate(score, events, plan)
@@ -69,7 +88,7 @@ async def test_snapshot_replay(monkeypatch, selector, issues, verdict):
     monkeypatch.setattr(security, "AUTH_ENABLED", False)
     payload = {
         "events": TypeAdapter(list[AgentEvent]).dump_python(events, mode="json"),
-        "capture_issues": list(issues),
+        "capture_issues": list(events.capture_issues),
     }
     root = "/api/v1/agent/session"
     async with httpx.AsyncClient(
@@ -98,4 +117,5 @@ async def test_snapshot_replay(monkeypatch, selector, issues, verdict):
             .raise_for_status()
             .json()
         )
+        assert "private-output" not in rendered["markdown"]
         assert verdict in rendered["markdown"]
