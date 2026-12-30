@@ -11,14 +11,16 @@ permissions:
 
 jobs:
   checks:
-    name: Python ${{ matrix.python }}
+    name: Python ${{ matrix.python }} (${{ matrix.profile }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python: ["3.11", "3.12"]
+        profile: [core, integrations]
     env:
+      PROFILE: ${{ matrix.profile }}
       UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -31,20 +33,31 @@ jobs:
           enable-cache: false
 
       - name: Install frozen development dependencies
-        run: uv sync --frozen --extra dev --python "$UV_PYTHON"
+        run: |
+          extras=(--extra dev)
+          if [[ "$PROFILE" == integrations ]]; then
+            extras+=(--extra integrations)
+          fi
+          uv sync --frozen "${extras[@]}" --python "$UV_PYTHON"
 
       - name: Verify interpreter and lockfile
         run: |
           uv run --no-sync --offline python - <<'PY'
           import os
           import sys
+          from importlib.util import find_spec
 
           print(sys.version)
           actual = f"{sys.version_info.major}.{sys.version_info.minor}"
           if actual != os.environ["UV_PYTHON"]:
               raise SystemExit(f"Expected Python {os.environ['UV_PYTHON']}, got {actual}")
+          for module in ("langchain_core", "langgraph", "langchain", "mcp"):
+              expected = module in ("langchain_core", "langgraph") or os.environ["PROFILE"] == "integrations"
+              if (find_spec(module) is not None) != expected:
+                  raise SystemExit(f"Unexpected availability of {module} in {os.environ['PROFILE']}")
           PY
           uv lock --check --offline
+          uv pip check --python .venv/bin/python
 
       - name: Check lint and formatting
         run: |
@@ -55,7 +68,82 @@ jobs:
         run: uv run --no-sync --offline mypy src/
 
       - name: Run offline tests and measure coverage
-        run: uv run --no-sync --offline pytest --cov=agentshield --cov-report=term-missing
+        run: |
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          uv run --no-sync --offline pytest --cov=agentshield --cov-report=term-missing --junitxml="$report"
+          if [[ "$PROFILE" == integrations ]]; then
+            uv run --no-sync --offline python - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse(sys.argv[1])
+          if report.find(".//skipped") is not None:
+              raise SystemExit("Integrations must run without skips")
+          required = {
+              "tests.test_langchain_adapter",
+              "tests.test_langgraph_adapter",
+              "tests.test_mcp_adapter",
+              "tests.test_adapter_integration",
+          }
+          executed = {case.get("classname") for case in report.iter("testcase")}
+          if missing := required - executed:
+              raise SystemExit(f"Missing adapter suites: {sorted(missing)}")
+          PY
+          fi
+
+      - name: Exercise a fresh core wheel outside the checkout
+        if: matrix.profile == 'core'
+        run: |
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          uv build --offline --wheel --out-dir "$work"
+          UV_PROJECT_ENVIRONMENT="$work/wheel-env" uv sync --frozen --offline --no-dev --no-install-project --python "$UV_PYTHON"
+          cd "$work"
+          python="$work/wheel-env/bin/python"
+          uv pip install --offline --no-cache --python "$python" --no-deps agentshield-*.whl
+          uv pip check --python "$python"
+          "$python" -I - <<'PY'
+          import sys
+          from importlib.util import find_spec
+          from pathlib import Path
+
+          import agentshield
+          import agentshield.integrations
+
+          assert Path(agentshield.__file__).is_relative_to(sys.prefix)
+          assert not any(name.startswith("agentshield.integrations.") for name in sys.modules)
+          assert not {"langchain", "langchain_core", "langgraph", "mcp"} & sys.modules.keys()
+          assert find_spec("langchain") is None and find_spec("mcp") is None
+
+          from langchain_core.tools import StructuredTool
+          from langgraph.graph import START, StateGraph
+          from agentshield.agents.instrumented import InstrumentedAgent
+          from agentshield.core.agent_schemas import AgentInstrumentationConfig
+          from agentshield.integrations.langchain_adapter import AgentShieldCallbackHandler
+          from agentshield.integrations.langgraph_adapter import LangGraphObserver
+
+          observer = InstrumentedAgent(object(), "wheel", AgentInstrumentationConfig())
+          handler = AgentShieldCallbackHandler(observer, assume_unhandled_errors=True)
+          tool = StructuredTool.from_function(lambda value: value, name="echo", description="Echo")
+          assert tool.invoke({"value": "ok"}, config={"callbacks": [handler]}) == "ok"
+          assert len(observer.tool_calls) == 1
+
+          adapter = LangGraphObserver(observer)
+          builder = StateGraph(dict)
+          builder.add_node("step", adapter.wrap_node("step", lambda state: state))
+          builder.add_edge(START, "step")
+          assert list(adapter.stream(builder.compile(), {"value": 1}))
+          assert observer.events[-1].action_type == "graph_completed"
+          assert not observer.events.capture_issues
+
+          try:
+              import agentshield.integrations.mcp_adapter
+          except ModuleNotFoundError as error:
+              assert error.name == "mcp" and "agentshield[integrations]" in str(error)
+          else:
+              raise AssertionError("MCP adapter imported without its extra")
+          PY
 
       - name: Publish coverage summary
         run: |

@@ -3,10 +3,10 @@
 AgentShield is a Python toolkit for testing and evaluating how language models
 and agents respond to adversarial prompts. This development preview includes a
 LangGraph evaluation arena, model provider adapters, a FastAPI backend, an
-offline CLI security demo, and foundational agent instrumentation.
+offline CLI security demo, agent assessment and reporting, and framework adapters.
 
-> **Project status:** Active development. The dashboard, Next.js frontend, full
-> OWASP agent-security assessment workflow, reports, framework adapters, and
+> **Project status:** Active development. Agent sessions, assessment reports and
+> framework adapters are available. The dashboard, Next.js frontend and
 > deployment packaging remain in progress.
 
 ## Try the offline demo
@@ -158,6 +158,20 @@ or blank, the API allows anonymous development access. Configure API keys
 before exposing the server beyond a local development environment. Run state is
 held in process memory and is cleared when the server restarts.
 
+Agent session endpoints support event submission, evaluation, scoring and
+reports. Internal draft taxonomy codes require the explicit
+`agentshield-internal-2025-draft` version. Category numbers alone do not
+identify a taxonomy meaning.
+
+## Framework adapters
+
+Install with `uv sync --frozen --extra integrations`. The LangChain callback
+observes direct tool calls, LangGraph observes node and update metadata, and
+MCPAdapter wraps calls through a borrowed initialized SDK session. Assign
+one owner per tool invocation and avoid attaching a LangChain callback to an
+enclosing facade around MCPAdapter. See the [backend guide](BACKEND.md#framework-adapters)
+for examples, supported boundaries and capture limitations.
+
 ## Development
 
 Run the offline test suite with:
@@ -166,15 +180,13 @@ Run the offline test suite with:
 uv run --frozen --extra dev pytest -q
 ~~~
 
-The dashboard command and agent-security assessment endpoints remain under
-active development.
+Python CI covers core and integrations environments on 3.11 and 3.12.
+The dashboard and frontend remain under development.
 
 ## Roadmap
 
-- Complete the OWASP agent assessment workflow and security reports
-- Add LangChain, LangGraph, and MCP adapters
 - Add the web dashboard and Next.js frontend
-- Add container builds, CI, and deployment documentation
+- Add container builds and deployment documentation
 
 ## License
 

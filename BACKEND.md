@@ -7,9 +7,8 @@ defenses hold.
 
 > **Project status:** Active development. The current implementation includes
 > the LLM testing arena, its FastAPI API, and foundational agent
-> instrumentation. The full agent-security assessment workflow, reports,
-> framework adapters, dashboards, the Next.js frontend, and deployment
-> packaging remain in progress.
+> instrumentation, agent sessions, assessment reports and framework adapters.
+> Dashboards, the Next.js frontend and deployment packaging remain in progress.
 
 ## Current features
 
@@ -190,6 +189,124 @@ when finished. FastAPI lifespan awaits `AgentRegistry.shutdown()` automatically.
 Injected resources remain caller-owned. Custom client factory outputs are
 borrowed unless `own_clients=True` is set.
 
+Agent session endpoints support event submission, evaluation, scoring and
+reports. Internal draft taxonomy codes require the explicit
+`agentshield-internal-2025-draft` version. Category numbers alone do not
+identify a taxonomy meaning.
+
+## Framework adapters
+
+Install the integrations extra with `uv sync --frozen --extra integrations`.
+The tested lock uses LangChain 1.4.5, langchain-core 1.6.10, LangGraph
+1.2.15 and MCP 2.3.0. LangGraph and langchain-core are runtime dependencies.
+The integrations package stays lightweight. Import adapters explicitly.
+
+### LangChain tools
+
+```python
+from langchain_core.tools import StructuredTool
+from agentshield.agents.instrumented import InstrumentedAgent
+from agentshield.core.agent_schemas import AgentInstrumentationConfig
+from agentshield.integrations.langchain_adapter import AgentShieldCallbackHandler
+
+observer = InstrumentedAgent(object(), "example", AgentInstrumentationConfig())
+
+
+def lookup(value: str) -> str:
+    return value
+
+
+tool = StructuredTool.from_function(lookup, description="Look up a value")
+result = tool.invoke(
+    {
+        "type": "tool_call",
+        "id": "call-1",
+        "name": tool.name,
+        "args": {"value": "hello"},
+    },
+    config={"callbacks": [AgentShieldCallbackHandler(observer)]},
+)
+snapshot = observer.events
+```
+
+Typed ToolMessage status identifies handled failures. Plain returns are
+ambiguous and mark MISSING by default. Set `assume_unhandled_errors=True`
+only when both tool and validation error handlers are disabled for every
+observed tool. Partial messages remain ambiguous. Callback cancellation can
+leave a pending observation marked MISSING. LLM, executor and memory
+conveniences are outside this adapter's scope.
+
+### LangGraph
+
+```python
+from typing import TypedDict
+from langgraph.graph import START, StateGraph
+from agentshield.integrations.langgraph_adapter import LangGraphObserver
+
+# Reuse the observer created in the LangChain example.
+
+
+class State(TypedDict):
+    value: str
+
+
+def step(state: State):
+    return {"value": state["value"]}
+
+
+graph = StateGraph(State)
+lg = LangGraphObserver(observer)
+graph.add_node("step", lg.wrap_node("step", step))
+graph.add_edge(START, "step")
+compiled = graph.compile()
+for update in lg.stream(compiled, {"value": "hello"}):
+    pass
+```
+
+Wrap ordinary sync or async node functions before compilation with trusted
+static labels. Config and runtime pass through unchanged. `stream` and
+`astream` pass through v2 updates from compiled graphs. They record action
+metadata, including cached updates and interrupts, without storing state or
+namespace values. They do not infer tool calls or memory activity. Close
+streams with `close()` or `aclose()` if stopping early.
+
+### MCP
+
+```python
+from agentshield.integrations.mcp_adapter import MCPAdapter
+
+
+async def use_tool(initialized_session, observer):
+    adapter = MCPAdapter(initialized_session, observer)
+    return await adapter.call_tool("lookup", {"value": "hello"})
+```
+
+The caller owns the initialized SDK session. Only `call_tool` is wrapped.
+Options are forwarded to the SDK, which may internally list tools for schema
+validation. TextContent and structured content are scanned without retaining
+raw output or metadata. Unsupported blocks mark scans incomplete. Nonterminal
+or unknown results and cancellation mark capture missing. Raised exceptions
+propagate with class-name evidence and MISSING. Transport, session lifecycle,
+listing, resources, prompts and caching remain caller responsibilities.
+
+### Ownership and evidence
+
+Assign one owner per tool invocation. Use the LangChain callback for direct
+LangChain tools and MCPAdapter for MCP calls. Do not attach or inherit the
+callback on an enclosing LangChain facade around MCPAdapter. On the facade's
+`ainvoke`, `config={"callbacks": []}` overrides inherited callbacks, including
+other callbacks, so explicitly pass any callbacks you want to retain. LangGraph records
+node and stream metadata only. There is no automatic suppression or
+name/argument deduplication. Distinct real invocations remain distinct.
+Inspect `observer.events.capture_issues` alongside the snapshot when evaluating
+evidence. Scans and correlation are bounded. Unregistered arguments are omitted
+and registered sensitive arguments are masked. Avoid putting secrets in names.
+
+Run offline checks with
+`uv run --frozen --extra dev --extra integrations pytest -q`.
+Core-only tests use `uv run --frozen --extra dev pytest -q` and skip MCP SDK
+tests when the extra is absent.
+
 ## Development
 
 Run the offline test suite with:
@@ -198,15 +315,13 @@ Run the offline test suite with:
 uv run --frozen --extra dev pytest -q
 ~~~
 
-The dashboard command and agent-security assessment endpoints remain under
-active development.
+Python CI covers core and integrations environments on 3.11 and 3.12.
+The dashboard and frontend remain under development.
 
 ## Roadmap
 
-- Complete the OWASP agent assessment workflow and security reports
-- Add LangChain, LangGraph, and MCP adapters
 - Add the web dashboard and Next.js frontend
-- Add container builds, CI, and deployment documentation
+- Add container builds and deployment documentation
 
 ## License
 
