@@ -61,6 +61,17 @@ describe("Page", () => {
     expectNoPreview();
   });
 
+  it("links to both live modes", () => {
+    render(<Page />);
+
+    expect(
+      screen.getByRole("link", { name: "Open live LLM Arena" }),
+    ).toHaveAttribute("href", "/llm/arena");
+    expect(
+      screen.getByRole("link", { name: "Open live Agent Security" }),
+    ).toHaveAttribute("href", "/agent/session");
+  });
+
   it.each(modes)("opens and closes the %s preview by click", async (mode) => {
     const user = userEvent.setup();
     render(<Page />);

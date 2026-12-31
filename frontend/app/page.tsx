@@ -92,6 +92,12 @@ export default function Home() {
             className="text-lg font-semibold text-emerald-800 underline underline-offset-4 hover:text-emerald-700"
           >
             Open live LLM Arena
+          </Link>{" "}
+          <Link
+            href="/agent/session"
+            className="text-lg font-semibold text-[#454eae] underline underline-offset-4 hover:text-[#353c8a]"
+          >
+            Open live Agent Security
           </Link>
         </p>
         <div className="cards">

@@ -199,3 +199,154 @@ describe("createClient", () => {
     expectNoLeak(error);
   });
 });
+
+describe("server error details", () => {
+  const detailOf = async (
+    body: BodyInit,
+    status = 422,
+    type = "application/json",
+  ): Promise<unknown> => {
+    fetchMock.mockResolvedValue(
+      new Response(body, { status, headers: { "content-type": type } }),
+    );
+    return failure(createClient(origin, token).json("/items", schema));
+  };
+
+  it.each([
+    [422, "Invalid events"],
+    [422, "Event capacity exceeded"],
+    [409, "Evaluation in progress"],
+    [429, "Rate limit exceeded. Try again in 60 seconds."],
+    [401, "Invalid API key"],
+  ])("captures allowlisted detail %i %s", async (status, detail) => {
+    const error = await detailOf(JSON.stringify({ detail }), status);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status, detail, message: "Request failed" });
+  });
+
+  it("captures an allowlisted detail from a charset content type", async () => {
+    const error = await detailOf(
+      JSON.stringify({ detail: "Session not found" }),
+      404,
+      "application/json; charset=utf-8",
+    );
+
+    expect(error).toMatchObject({ status: 404, detail: "Session not found" });
+  });
+
+  it.each([
+    ["unknown text", JSON.stringify({ detail: secret })],
+    ["near miss", JSON.stringify({ detail: "invalid events" })],
+    ["padded", JSON.stringify({ detail: " Invalid events" })],
+    ["array detail", JSON.stringify({ detail: [{ msg: secret }] })],
+    ["inherited detail", '{"__proto__":{"detail":"Invalid events"}}'],
+    ["top-level string", JSON.stringify("Invalid events")],
+    ["array body", JSON.stringify(["Invalid events"])],
+    ["JSON syntax", `{"detail":"Invalid events" ${secret}`],
+    ["empty body", ""],
+  ])("ignores %s safely", async (_name, body) => {
+    const error = await detailOf(body);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 422, detail: undefined });
+    expectNoLeak(error);
+  });
+
+  it("ignores a non-JSON error body", async () => {
+    const error = await detailOf("Invalid events", 422, "text/plain");
+
+    expect(error).toMatchObject({ status: 422, detail: undefined });
+  });
+
+  it("ignores an invalid UTF-8 error body", async () => {
+    const bytes = new TextEncoder().encode('{"detail":"Invalid events"}');
+    const invalid = new Uint8Array([...bytes.slice(0, 11), 0xff, 0xfe]);
+
+    const error = await detailOf(invalid);
+
+    expect(error).toMatchObject({ status: 422, detail: undefined });
+  });
+
+  it("reads a body of exactly 4096 bytes", async () => {
+    const prefix = '{"detail":"Invalid events","pad":"';
+    const body = `${prefix}${"x".repeat(4096 - prefix.length - 2)}"}`;
+    expect(new TextEncoder().encode(body).byteLength).toBe(4096);
+
+    const error = await detailOf(body);
+
+    expect(error).toMatchObject({ detail: "Invalid events" });
+  });
+
+  it("ignores an oversized body and cancels the rest", async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const chunk = new TextEncoder().encode(
+      `{"detail":"Invalid events","pad":"${"x".repeat(1000)}`,
+    );
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const error = await detailOf(body);
+
+    expect(error).toMatchObject({ status: 422, detail: undefined });
+    expect(cancelled).toBe(true);
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it("rethrows the abort reason when aborted during the error read", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop reading");
+    let started = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull() {
+        started = true;
+        return new Promise<void>(() => undefined);
+      },
+    });
+    fetchMock.mockResolvedValue(
+      new Response(body, {
+        status: 422,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const pending = failure(
+      createClient(origin, token).json("/items", schema, {
+        signal: controller.signal,
+      }),
+    );
+    await vi.waitFor(() => expect(started).toBe(true));
+    controller.abort(reason);
+
+    expect(await pending).toBe(reason);
+  });
+
+  it("keeps the status when the error body fails mid-read", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error(secret));
+      },
+    });
+
+    const error = await detailOf(body, 503);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 503, detail: undefined });
+    expectNoLeak(error);
+  });
+
+  it("keeps existing call sites working without a detail", () => {
+    const error = new ApiError("Request failed", 500);
+
+    expect(error.detail).toBeUndefined();
+    expect(new ApiError("Request failed").status).toBeUndefined();
+  });
+});
