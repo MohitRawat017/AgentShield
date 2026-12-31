@@ -94,6 +94,42 @@ describe("Arena page", () => {
     expect(mockedRunArena).not.toHaveBeenCalled();
   });
 
+  it("uses the shared API origin and leaves the brand bar to the layout", () => {
+    renderPage();
+
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("id", "main");
+    expect(main).toHaveAttribute("tabindex", "-1");
+    expect(
+      screen.getByRole("heading", { level: 1, name: "LLM Arena" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /agentshield/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("http://localhost:8000")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /start run/i })).toBeEnabled();
+  });
+
+  it("disables runs when the shared origin is invalid", async () => {
+    vi.stubEnv("NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN", "http://api.example.test");
+    vi.resetModules();
+    try {
+      const { default: InvalidPage } = await import("./page");
+      render(<InvalidPage />);
+
+      expect(
+        screen.getByText(
+          "The API origin is invalid. Starting runs is disabled.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /start run/i })).toBeDisabled();
+      expect(document.body).not.toHaveTextContent("api.example.test");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("sends the validated request once", async () => {
     renderPage();
     fillForm();

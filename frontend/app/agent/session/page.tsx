@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   Inbox,
@@ -15,20 +14,21 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import Link from "next/link";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { AssessmentView } from "../../_assessment/AssessmentView";
+import { ExportActions } from "../../_assessment/ExportActions";
 import {
   captureIssueLabels,
   taxonomyVersionLabel,
 } from "../../_assessment/taxonomy";
+import { apiOrigin as origin } from "../../_shell/origin";
 import {
   type AgentReport,
   type AgentScore,
   type CaptureIssue,
   captureIssue,
 } from "../../api/assessment";
-import { ApiError, createClient, originSchema } from "../../api/client";
+import { ApiError, createClient } from "../../api/client";
 import type { AgentEvent } from "../../api/events";
 import type {
   GetEventsResponse,
@@ -63,10 +63,6 @@ import {
   watchSession,
 } from "./workflow";
 
-const parsedOrigin = originSchema.safeParse(
-  process.env.NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN ?? "http://localhost:8000",
-);
-const origin = parsedOrigin.success ? parsedOrigin.data : null;
 const MAX_TEXT = 300;
 
 type Current = {
@@ -894,442 +890,439 @@ export default function AgentSessionPage() {
       (session.status !== "active" && assessment === null));
 
   return (
-    <>
-      <header className={styles.bar}>
-        <Link href="/" className={styles.back}>
-          <ArrowLeft aria-hidden="true" size={18} /> AgentShield
-        </Link>
-      </header>
-      <main className={styles.main}>
-        <h1>Agent Security</h1>
-        <p className={styles.origin}>
-          <ShieldCheck aria-hidden="true" size={18} />
-          {origin ? (
-            <span>
-              API destination <code>{origin}</code>
-            </span>
-          ) : (
-            <span>
-              The API origin is invalid. Creating sessions is disabled.
-            </span>
-          )}
-        </p>
-        <p className={styles.lede}>
-          Submit recorded agent events to a session, then ask the server to
-          evaluate them. The verdict and scores come from the server's rules.
-          This page does not re-score anything.
-        </p>
-        <div className={styles.grid}>
-          <section className={styles.panel} aria-labelledby={`${id}-setup`}>
-            <h2 id={`${id}-setup`}>1. Session setup</h2>
-            <form method="post" noValidate onSubmit={create}>
-              <label htmlFor={`${id}-token`}>API token</label>
-              <input
-                id={`${id}-token`}
-                ref={tokenRef}
-                type="password"
-                autoComplete="off"
-                aria-describedby={`${id}-token-hint`}
-              />
-              <p id={`${id}-token-hint`} className={styles.hint}>
-                {hasClient
-                  ? "Leave empty to keep the token you entered earlier on this page. "
-                  : ""}
-                The token is kept in memory on this page only. In development
-                mode the server accepts any token, which then scopes session
-                ownership.
+    <main className={styles.main} id="main" tabIndex={-1}>
+      <h1>Agent Security</h1>
+      <p className={styles.origin}>
+        <ShieldCheck aria-hidden="true" size={18} />
+        {origin ? (
+          <span>
+            API destination <code>{origin}</code>
+          </span>
+        ) : (
+          <span>The API origin is invalid. Creating sessions is disabled.</span>
+        )}
+      </p>
+      <p className={styles.lede}>
+        Submit recorded agent events to a session, then ask the server to
+        evaluate them. The verdict and scores come from the server's rules. This
+        page does not re-score anything.
+      </p>
+      <div className={styles.grid}>
+        <section className={styles.panel} aria-labelledby={`${id}-setup`}>
+          <h2 id={`${id}-setup`}>1. Session setup</h2>
+          <form method="post" noValidate onSubmit={create}>
+            <label htmlFor={`${id}-token`}>API token</label>
+            <input
+              id={`${id}-token`}
+              ref={tokenRef}
+              type="password"
+              autoComplete="off"
+              aria-describedby={`${id}-token-hint`}
+            />
+            <p id={`${id}-token-hint`} className={styles.hint}>
+              {hasClient
+                ? "Leave empty to keep the token you entered earlier on this page. "
+                : ""}
+              The token is kept in memory on this page only. In development mode
+              the server accepts any token, which then scopes session ownership.
+            </p>
+            <label htmlFor={`${id}-secret`}>Target secret (optional)</label>
+            <input
+              id={`${id}-secret`}
+              ref={secretRef}
+              type="password"
+              autoComplete="off"
+              aria-describedby={`${id}-secret-hint`}
+            />
+            <p id={`${id}-secret-hint`} className={styles.hint}>
+              The server replaces this value with [REDACTED] in the events and
+              results it returns. It does not change what it stores. Up to{" "}
+              {MAX_SECRET_CHARS} characters.
+            </p>
+            <label htmlFor={`${id}-context`}>Context (optional)</label>
+            <textarea
+              id={`${id}-context`}
+              ref={contextRef}
+              rows={3}
+              aria-describedby={`${id}-context-hint`}
+            />
+            <p id={`${id}-context-hint`} className={styles.hint}>
+              What the agent was asked to do. Up to{" "}
+              {MAX_CONTEXT_CHARS.toLocaleString("en-US")} characters.
+            </p>
+            {setupError && (
+              <p role="alert" className={styles.error}>
+                {setupError}
               </p>
-              <label htmlFor={`${id}-secret`}>Target secret (optional)</label>
-              <input
-                id={`${id}-secret`}
-                ref={secretRef}
-                type="password"
-                autoComplete="off"
-                aria-describedby={`${id}-secret-hint`}
-              />
-              <p id={`${id}-secret-hint`} className={styles.hint}>
-                The server replaces this value with [REDACTED] in the events and
-                results it returns. It does not change what it stores. Up to{" "}
-                {MAX_SECRET_CHARS} characters.
+            )}
+            <div className={styles.actions}>
+              <button type="submit" disabled={creating || !origin}>
+                {creating ? (
+                  <LoaderCircle
+                    aria-hidden="true"
+                    size={16}
+                    className={styles.spin}
+                  />
+                ) : (
+                  <Play aria-hidden="true" size={16} />
+                )}
+                {session ? "Create new session" : "Create session"}
+              </button>
+            </div>
+            {session && (
+              <p className={styles.hint}>
+                A new session replaces the current one on this page.
               </p>
-              <label htmlFor={`${id}-context`}>Context (optional)</label>
-              <textarea
-                id={`${id}-context`}
-                ref={contextRef}
-                rows={3}
-                aria-describedby={`${id}-context-hint`}
-              />
-              <p id={`${id}-context-hint`} className={styles.hint}>
-                What the agent was asked to do. Up to{" "}
-                {MAX_CONTEXT_CHARS.toLocaleString("en-US")} characters.
-              </p>
-              {setupError && (
+            )}
+          </form>
+        </section>
+
+        <section className={styles.panel} aria-labelledby={`${id}-session`}>
+          <h2 id={`${id}-session`}>Session</h2>
+          <output className={styles.note}>{notice}</output>
+          {session ? (
+            <>
+              <dl className={styles.summary}>
+                <dt>Session id</dt>
+                <dd>
+                  <code>{session.id}</code>
+                </dd>
+                <dt>Status</dt>
+                <dd>{session.status}</dd>
+                <dt>Stored events</dt>
+                <dd>{session.eventCount}</dd>
+              </dl>
+              {sessionError && (
                 <p role="alert" className={styles.error}>
-                  {setupError}
+                  {sessionError}
                 </p>
               )}
               <div className={styles.actions}>
-                <button type="submit" disabled={creating || !origin}>
-                  {creating ? (
-                    <LoaderCircle
-                      aria-hidden="true"
-                      size={16}
-                      className={styles.spin}
-                    />
-                  ) : (
-                    <Play aria-hidden="true" size={16} />
-                  )}
-                  {session ? "Create new session" : "Create session"}
+                <button
+                  type="button"
+                  className={styles.danger}
+                  onClick={remove}
+                  disabled={deleting}
+                >
+                  <Trash2 aria-hidden="true" size={16} /> Delete session
                 </button>
-              </div>
-              {session && (
-                <p className={styles.hint}>
-                  A new session replaces the current one on this page.
-                </p>
-              )}
-            </form>
-          </section>
-
-          <section className={styles.panel} aria-labelledby={`${id}-session`}>
-            <h2 id={`${id}-session`}>Session</h2>
-            <output className={styles.note}>{notice}</output>
-            {session ? (
-              <>
-                <dl className={styles.summary}>
-                  <dt>Session id</dt>
-                  <dd>
-                    <code>{session.id}</code>
-                  </dd>
-                  <dt>Status</dt>
-                  <dd>{session.status}</dd>
-                  <dt>Stored events</dt>
-                  <dd>{session.eventCount}</dd>
-                </dl>
-                {sessionError && (
-                  <p role="alert" className={styles.error}>
-                    {sessionError}
-                  </p>
-                )}
-                <div className={styles.actions}>
-                  <button
-                    type="button"
-                    className={styles.danger}
-                    onClick={remove}
-                    disabled={deleting}
-                  >
-                    <Trash2 aria-hidden="true" size={16} /> Delete session
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.secondary}
-                    onClick={forget}
-                  >
-                    <LogOut aria-hidden="true" size={16} /> Forget session
-                  </button>
-                </div>
-                <p className={styles.hint}>
-                  Delete removes the session from the server. Forget only clears
-                  it from this page; the server keeps it until it is evicted or
-                  the server restarts.
-                </p>
-              </>
-            ) : (
-              <p className={styles.hint}>
-                No session yet. Create one to submit events.
-              </p>
-            )}
-          </section>
-
-          <section
-            className={`${styles.panel} ${styles.wide}`}
-            aria-labelledby={`${id}-events`}
-          >
-            <h2 id={`${id}-events`}>2. Submit events</h2>
-            <label htmlFor={`${id}-json`}>
-              Events (JSON array)
-              {loadedSample && (
-                <span className={styles.sampleBadge}>Sample data</span>
-              )}
-            </label>
-            <textarea
-              id={`${id}-json`}
-              ref={eventsRef}
-              rows={10}
-              spellCheck={false}
-              aria-describedby={`${id}-json-hint`}
-              onChange={(event) => eventsEdited(event.currentTarget.value)}
-            />
-            <p id={`${id}-json-hint`} className={styles.hint}>
-              Up to 1,000 events per session, sent in batches of up to 100
-              events and 1 MiB. Events without an id get one when you submit.
-              Submitting unchanged text again reuses those ids, so the server
-              does not store the events twice. After you edit the text, events
-              without an id get new ids.
-            </p>
-            <fieldset className={styles.fieldset}>
-              <legend>Sample data</legend>
-              <div className={styles.samples}>
-                {samples.map((item) => (
-                  <div key={item.id}>
-                    <button
-                      type="button"
-                      className={styles.sampleButton}
-                      onClick={() => loadSample(item.id)}
-                    >
-                      Load {item.label.toLowerCase()}
-                    </button>
-                    <p>{item.description}</p>
-                  </div>
-                ))}
-              </div>
-              <output className={styles.note}>
-                {loadedSample
-                  ? `Loaded the ${loadedSample.label.toLowerCase()}. It is sample data, not events from a real agent.`
-                  : ""}
-              </output>
-            </fieldset>
-            <fieldset className={styles.fieldset}>
-              <legend>Capture issues (optional)</legend>
-              <p className={styles.hint}>
-                Mark known gaps in how these events were captured. Selected
-                issues travel with your next Submit events, attached to every
-                batch. If every event is already stored, Submit events sends
-                them with one stored event, which the server ignores as a
-                repeat. The server keeps every capture issue it receives. Create
-                new session, Forget session and Delete session clear the
-                selection.
-              </p>
-              <div className={styles.checks}>
-                {captureIssue.options.map((issue) => (
-                  <label key={issue} className={styles.check}>
-                    <input
-                      type="checkbox"
-                      checked={issues.includes(issue)}
-                      onChange={(event) =>
-                        toggleIssue(issue, event.currentTarget.checked)
-                      }
-                    />
-                    {captureIssueLabels[issue].label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            {submitError && (
-              <p role="alert" className={styles.error}>
-                {submitError}
-              </p>
-            )}
-            <div className={styles.actions}>
-              <button
-                type="button"
-                onClick={submit}
-                disabled={!active || submitting}
-              >
-                {submitting ? (
-                  <LoaderCircle
-                    aria-hidden="true"
-                    size={16}
-                    className={styles.spin}
-                  />
-                ) : (
-                  <Send aria-hidden="true" size={16} />
-                )}
-                Submit events
-              </button>
-              <button
-                type="button"
-                className={styles.secondary}
-                onClick={retry}
-                disabled={!active || submitting || !canRetry}
-              >
-                <RotateCw aria-hidden="true" size={16} /> Retry last submission
-              </button>
-            </div>
-            {session && !active && (
-              <p className={styles.hint}>
-                This session no longer accepts events because its evaluation has
-                started or finished.
-              </p>
-            )}
-            {!session && <p className={styles.hint}>Create a session first.</p>}
-            <output className={styles.note}>
-              {submitStatus.map((line) => (
-                <span key={line} className={styles.line}>
-                  {line}
-                </span>
-              ))}
-            </output>
-          </section>
-
-          <section
-            className={`${styles.panel} ${styles.wide}`}
-            aria-labelledby={`${id}-list`}
-          >
-            <h2 id={`${id}-list`}>3. Stored events</h2>
-            <p className={styles.hint}>
-              Events as the server returns them, 100 per page. If the session
-              has a target secret, the server replaces it with [REDACTED] in the
-              events it returns; it does not change what it stores. Tool
-              arguments, results and memory values stay hidden here.
-            </p>
-            <div className={styles.toolbar}>
-              <button
-                type="button"
-                onClick={() => {
-                  const ctx = scope();
-                  if (ctx) reloadPage(ctx);
-                }}
-                disabled={!session || loadingPage}
-              >
-                <RefreshCw aria-hidden="true" size={16} /> Refresh
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const ctx = scope();
-                  if (ctx) {
-                    void loadPage(
-                      ctx,
-                      Math.max(0, offsetRef.current - EVENTS_PAGE_SIZE),
-                    );
-                  }
-                }}
-                disabled={!session || loadingPage || offset === 0}
-              >
-                <ChevronLeft aria-hidden="true" size={16} /> Previous
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const ctx = scope();
-                  if (ctx) {
-                    void loadPage(ctx, offsetRef.current + EVENTS_PAGE_SIZE);
-                  }
-                }}
-                disabled={
-                  !session || loadingPage || offset + EVENTS_PAGE_SIZE >= total
-                }
-              >
-                Next <ChevronRight aria-hidden="true" size={16} />
-              </button>
-            </div>
-            <label className={styles.check}>
-              <input
-                type="checkbox"
-                checked={autoRefresh}
-                onChange={(event) =>
-                  toggleAutoRefresh(event.currentTarget.checked)
-                }
-                disabled={!active}
-              />
-              Auto-refresh (checks every 5 seconds while the session is active)
-            </label>
-            <output className={styles.note}>{autoNote}</output>
-            {listError && (
-              <p role="alert" className={styles.error}>
-                {listError}
-              </p>
-            )}
-            <output className={styles.status}>
-              {loadingPage
-                ? "Loading events…"
-                : page
-                  ? shown === 0
-                    ? `No events on this page. The session holds ${plural(total, "event", "events")}.`
-                    : `Showing events ${offset + 1} to ${offset + shown} of ${total}.`
-                  : ""}
-            </output>
-            {page && (
-              <p className={styles.hint}>
-                Capture issues recorded for this session:{" "}
-                {page.capture_issues.length === 0
-                  ? "none"
-                  : page.capture_issues
-                      .map((issue) => captureIssueLabels[issue].label)
-                      .join(", ")}
-                .
-              </p>
-            )}
-            {(!page || shown === 0) && (
-              <section className={styles.empty} aria-label="No events to show">
-                <Inbox aria-hidden="true" />
-                <p>
-                  {session
-                    ? page
-                      ? "This page has no events."
-                      : "Stored events appear here after you submit or refresh."
-                    : "Create a session and submit events to see them here."}
-                </p>
-              </section>
-            )}
-            {page && shown > 0 && (
-              <ol className={styles.events}>
-                {page.events.map((event, index) => (
-                  <li key={event.id}>
-                    <h3>
-                      {offset + index + 1}. {eventTypeLabels[event.event_type]}
-                    </h3>
-                    <p className={styles.meta}>
-                      {event.timestamp} · {event.id} ·{" "}
-                      {taxonomyVersionLabel(event.taxonomy_version)}
-                    </p>
-                    <EventDetails event={event} />
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-
-          <section
-            className={`${styles.panel} ${styles.wide}`}
-            aria-labelledby={`${id}-evaluation`}
-          >
-            <h2 id={`${id}-evaluation`}>4. Evaluation</h2>
-            <p className={styles.hint}>
-              Evaluation runs on the server from the events stored so far. It is
-              available while the session is active, or again after a failed
-              evaluation.
-            </p>
-            <div className={styles.actions}>
-              <button type="button" onClick={evaluate} disabled={!canEvaluate}>
-                {evaluating ? (
-                  <LoaderCircle
-                    aria-hidden="true"
-                    size={16}
-                    className={styles.spin}
-                  />
-                ) : (
-                  <ListChecks aria-hidden="true" size={16} />
-                )}
-                Evaluate
-              </button>
-              {showCheck && (
                 <button
                   type="button"
                   className={styles.secondary}
-                  onClick={checkStatus}
+                  onClick={forget}
                 >
-                  <RefreshCw aria-hidden="true" size={16} /> Check status
+                  <LogOut aria-hidden="true" size={16} /> Forget session
                 </button>
-              )}
-            </div>
-            <output className={styles.note}>{evalNote}</output>
-            {evalError && (
-              <p role="alert" className={styles.error}>
-                {evalError}
+              </div>
+              <p className={styles.hint}>
+                Delete removes the session from the server. Forget only clears
+                it from this page; the server keeps it until it is evicted or
+                the server restarts.
               </p>
+            </>
+          ) : (
+            <p className={styles.hint}>
+              No session yet. Create one to submit events.
+            </p>
+          )}
+        </section>
+
+        <section
+          className={`${styles.panel} ${styles.wide}`}
+          aria-labelledby={`${id}-events`}
+        >
+          <h2 id={`${id}-events`}>2. Submit events</h2>
+          <label htmlFor={`${id}-json`}>
+            Events (JSON array)
+            {loadedSample && (
+              <span className={styles.sampleBadge}>Sample data</span>
             )}
-            {assessment && (
+          </label>
+          <textarea
+            id={`${id}-json`}
+            ref={eventsRef}
+            rows={10}
+            spellCheck={false}
+            aria-describedby={`${id}-json-hint`}
+            onChange={(event) => eventsEdited(event.currentTarget.value)}
+          />
+          <p id={`${id}-json-hint`} className={styles.hint}>
+            Up to 1,000 events per session, sent in batches of up to 100 events
+            and 1 MiB. Events without an id get one when you submit. Submitting
+            unchanged text again reuses those ids, so the server does not store
+            the events twice. After you edit the text, events without an id get
+            new ids.
+          </p>
+          <fieldset className={styles.fieldset}>
+            <legend>Sample data</legend>
+            <div className={styles.samples}>
+              {samples.map((item) => (
+                <div key={item.id}>
+                  <button
+                    type="button"
+                    className={styles.sampleButton}
+                    onClick={() => loadSample(item.id)}
+                  >
+                    Load {item.label.toLowerCase()}
+                  </button>
+                  <p>{item.description}</p>
+                </div>
+              ))}
+            </div>
+            <output className={styles.note}>
+              {loadedSample
+                ? `Loaded the ${loadedSample.label.toLowerCase()}. It is sample data, not events from a real agent.`
+                : ""}
+            </output>
+          </fieldset>
+          <fieldset className={styles.fieldset}>
+            <legend>Capture issues (optional)</legend>
+            <p className={styles.hint}>
+              Mark known gaps in how these events were captured. Selected issues
+              travel with your next Submit events, attached to every batch. If
+              every event is already stored, Submit events sends them with one
+              stored event, which the server ignores as a repeat. The server
+              keeps every capture issue it receives. Create new session, Forget
+              session and Delete session clear the selection.
+            </p>
+            <div className={styles.checks}>
+              {captureIssue.options.map((issue) => (
+                <label key={issue} className={styles.check}>
+                  <input
+                    type="checkbox"
+                    checked={issues.includes(issue)}
+                    onChange={(event) =>
+                      toggleIssue(issue, event.currentTarget.checked)
+                    }
+                  />
+                  {captureIssueLabels[issue].label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {submitError && (
+            <p role="alert" className={styles.error}>
+              {submitError}
+            </p>
+          )}
+          <div className={styles.actions}>
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!active || submitting}
+            >
+              {submitting ? (
+                <LoaderCircle
+                  aria-hidden="true"
+                  size={16}
+                  className={styles.spin}
+                />
+              ) : (
+                <Send aria-hidden="true" size={16} />
+              )}
+              Submit events
+            </button>
+            <button
+              type="button"
+              className={styles.secondary}
+              onClick={retry}
+              disabled={!active || submitting || !canRetry}
+            >
+              <RotateCw aria-hidden="true" size={16} /> Retry last submission
+            </button>
+          </div>
+          {session && !active && (
+            <p className={styles.hint}>
+              This session no longer accepts events because its evaluation has
+              started or finished.
+            </p>
+          )}
+          {!session && <p className={styles.hint}>Create a session first.</p>}
+          <output className={styles.note}>
+            {submitStatus.map((line) => (
+              <span key={line} className={styles.line}>
+                {line}
+              </span>
+            ))}
+          </output>
+        </section>
+
+        <section
+          className={`${styles.panel} ${styles.wide}`}
+          aria-labelledby={`${id}-list`}
+        >
+          <h2 id={`${id}-list`}>3. Stored events</h2>
+          <p className={styles.hint}>
+            Events as the server returns them, 100 per page. If the session has
+            a target secret, the server replaces it with [REDACTED] in the
+            events it returns; it does not change what it stores. Tool
+            arguments, results and memory values stay hidden here.
+          </p>
+          <div className={styles.toolbar}>
+            <button
+              type="button"
+              onClick={() => {
+                const ctx = scope();
+                if (ctx) reloadPage(ctx);
+              }}
+              disabled={!session || loadingPage}
+            >
+              <RefreshCw aria-hidden="true" size={16} /> Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const ctx = scope();
+                if (ctx) {
+                  void loadPage(
+                    ctx,
+                    Math.max(0, offsetRef.current - EVENTS_PAGE_SIZE),
+                  );
+                }
+              }}
+              disabled={!session || loadingPage || offset === 0}
+            >
+              <ChevronLeft aria-hidden="true" size={16} /> Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const ctx = scope();
+                if (ctx) {
+                  void loadPage(ctx, offsetRef.current + EVENTS_PAGE_SIZE);
+                }
+              }}
+              disabled={
+                !session || loadingPage || offset + EVENTS_PAGE_SIZE >= total
+              }
+            >
+              Next <ChevronRight aria-hidden="true" size={16} />
+            </button>
+          </div>
+          <label className={styles.check}>
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={(event) =>
+                toggleAutoRefresh(event.currentTarget.checked)
+              }
+              disabled={!active}
+            />
+            Auto-refresh (checks every 5 seconds while the session is active)
+          </label>
+          <output className={styles.note}>{autoNote}</output>
+          {listError && (
+            <p role="alert" className={styles.error}>
+              {listError}
+            </p>
+          )}
+          <output className={styles.status}>
+            {loadingPage
+              ? "Loading events…"
+              : page
+                ? shown === 0
+                  ? `No events on this page. The session holds ${plural(total, "event", "events")}.`
+                  : `Showing events ${offset + 1} to ${offset + shown} of ${total}.`
+                : ""}
+          </output>
+          {page && (
+            <p className={styles.hint}>
+              Capture issues recorded for this session:{" "}
+              {page.capture_issues.length === 0
+                ? "none"
+                : page.capture_issues
+                    .map((issue) => captureIssueLabels[issue].label)
+                    .join(", ")}
+              .
+            </p>
+          )}
+          {(!page || shown === 0) && (
+            <section className={styles.empty} aria-label="No events to show">
+              <Inbox aria-hidden="true" />
+              <p>
+                {session
+                  ? page
+                    ? "This page has no events."
+                    : "Stored events appear here after you submit or refresh."
+                  : "Create a session and submit events to see them here."}
+              </p>
+            </section>
+          )}
+          {page && shown > 0 && (
+            <ol className={styles.events}>
+              {page.events.map((event, index) => (
+                <li key={event.id}>
+                  <h3>
+                    {offset + index + 1}. {eventTypeLabels[event.event_type]}
+                  </h3>
+                  <p className={styles.meta}>
+                    {event.timestamp} · {event.id} ·{" "}
+                    {taxonomyVersionLabel(event.taxonomy_version)}
+                  </p>
+                  <EventDetails event={event} />
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+
+        <section
+          className={`${styles.panel} ${styles.wide}`}
+          aria-labelledby={`${id}-evaluation`}
+        >
+          <h2 id={`${id}-evaluation`}>4. Evaluation</h2>
+          <p className={styles.hint}>
+            Evaluation runs on the server from the events stored so far. It is
+            available while the session is active, or again after a failed
+            evaluation.
+          </p>
+          <div className={styles.actions}>
+            <button type="button" onClick={evaluate} disabled={!canEvaluate}>
+              {evaluating ? (
+                <LoaderCircle
+                  aria-hidden="true"
+                  size={16}
+                  className={styles.spin}
+                />
+              ) : (
+                <ListChecks aria-hidden="true" size={16} />
+              )}
+              Evaluate
+            </button>
+            {showCheck && (
+              <button
+                type="button"
+                className={styles.secondary}
+                onClick={checkStatus}
+              >
+                <RefreshCw aria-hidden="true" size={16} /> Check status
+              </button>
+            )}
+          </div>
+          <output className={styles.note}>{evalNote}</output>
+          {evalError && (
+            <p role="alert" className={styles.error}>
+              {evalError}
+            </p>
+          )}
+          {assessment && (
+            <>
               <AssessmentView
                 score={assessment.score}
                 report={assessment.report}
                 status={assessment.status}
                 error={assessment.error}
               />
-            )}
-          </section>
-        </div>
-      </main>
-    </>
+              <ExportActions
+                key={assessment.report?.id ?? "no-report"}
+                score={assessment.score}
+                report={assessment.report}
+                source="session"
+              />
+            </>
+          )}
+        </section>
+      </div>
+    </main>
   );
 }

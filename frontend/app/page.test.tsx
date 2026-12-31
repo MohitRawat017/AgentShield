@@ -72,6 +72,18 @@ describe("Page", () => {
     ).toHaveAttribute("href", "/agent/session");
   });
 
+  it("is the skip-link target and leaves the brand bar to the layout", () => {
+    const { container } = render(<Page />);
+
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("id", "main");
+    expect(main).toHaveAttribute("tabindex", "-1");
+    expect(container.firstElementChild).toBe(main);
+    expect(main).toContainElement(screen.getByText("Offline preview"));
+    expect(container.querySelector("header")).toBeNull();
+    expect(screen.queryByText("AgentShield")).not.toBeInTheDocument();
+  });
+
   it.each(modes)("opens and closes the %s preview by click", async (mode) => {
     const user = userEvent.setup();
     render(<Page />);

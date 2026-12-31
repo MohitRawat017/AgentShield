@@ -6,26 +6,46 @@ body {
   color: #171816;
   font-family: ui-sans-serif, system-ui, sans-serif;
 }
-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  height: 60px;
-  padding: 0 clamp(20px, 4vw, 40px);
-  border-bottom: 1px solid #e7e5df;
-  background: #fffefb;
+/* Off screen until focused, then shown above the navigation. */
+.skip-link {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #171816;
+  color: #fff;
+  font-weight: 600;
+  text-decoration: underline;
+  transform: translateY(-200%);
 }
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+.skip-link:focus {
+  transform: none;
+}
+.skip-link:focus-visible {
+  outline: 3px solid #454eae;
+  outline-offset: 2px;
+}
+/* The skip link target takes focus but is not a control. */
+main[tabindex="-1"]:focus {
+  outline: none;
+}
+/* The 404 page's link home. */
+.home-link {
+  color: #2f357a;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.home-link:hover {
+  color: #171816;
 }
 .offline {
   display: flex;
   align-items: center;
   gap: 7px;
+  margin-bottom: 12px;
   font-size: 0.75rem;
   color: #65675f;
 }

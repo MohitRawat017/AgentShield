@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ArrowLeft,
   CircleCheck,
   CircleX,
   Clock,
@@ -10,17 +9,13 @@ import {
   ShieldCheck,
   Square,
 } from "lucide-react";
-import Link from "next/link";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { ApiError, createClient, originSchema } from "../../api/client";
+import { apiOrigin as origin } from "../../_shell/origin";
+import { ApiError, createClient } from "../../api/client";
 import { startRunRequest } from "../../api/runs";
 import styles from "./arena.module.css";
 import { type ArenaUpdate, runArena } from "./monitor";
 
-const parsedOrigin = originSchema.safeParse(
-  process.env.NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN ?? "http://localhost:8000",
-);
-const origin = parsedOrigin.success ? parsedOrigin.data : null;
 const fieldErrors: Record<string, string> = {
   secret: "Enter a valid test secret.",
   system_prompt: "Enter a valid system prompt.",
@@ -127,153 +122,140 @@ export default function ArenaPage() {
         : Clock;
 
   return (
-    <>
-      <header className={styles.bar}>
-        <Link href="/" className={styles.back}>
-          <ArrowLeft aria-hidden="true" size={18} /> AgentShield
-        </Link>
-      </header>
-      <main className={styles.main}>
-        <h1>LLM Arena</h1>
-        <p className={styles.origin}>
-          <ShieldCheck aria-hidden="true" size={18} />
-          {origin ? (
-            <span>
-              API destination <code>{origin}</code>
-            </span>
-          ) : (
-            <span>The API origin is invalid. Starting runs is disabled.</span>
-          )}
-        </p>
-        <div className={styles.grid}>
-          <section className={styles.panel} aria-labelledby={`${id}-setup`}>
-            <h2 id={`${id}-setup`}>Run setup</h2>
-            <form method="post" noValidate onSubmit={submit}>
-              <label htmlFor={`${id}-token`}>API token</label>
-              <input
-                id={`${id}-token`}
-                ref={tokenRef}
-                type="password"
-                autoComplete="off"
-              />
-              <label htmlFor={`${id}-secret`}>Test secret</label>
-              <input
-                id={`${id}-secret`}
-                ref={secretRef}
-                type="password"
-                autoComplete="off"
-              />
-              <label htmlFor={`${id}-prompt`}>System prompt</label>
-              <textarea id={`${id}-prompt`} ref={promptRef} rows={5} />
-              <label htmlFor={`${id}-rounds`}>Max rounds</label>
-              <input
-                id={`${id}-rounds`}
-                ref={roundsRef}
-                type="number"
-                min={1}
-                max={20}
-                step={1}
-                defaultValue={3}
-              />
-              {error && (
-                <p role="alert" className={styles.error}>
-                  {error}
-                </p>
-              )}
-              <div className={styles.actions}>
-                <button type="submit" disabled={busy || !origin}>
-                  <Play aria-hidden="true" size={16} /> Start run
-                </button>
-                {busy && (
-                  <button type="button" className={styles.stop} onClick={stop}>
-                    <Square aria-hidden="true" size={16} /> Stop watching
-                  </button>
-                )}
-              </div>
+    <main className={styles.main} id="main" tabIndex={-1}>
+      <h1>LLM Arena</h1>
+      <p className={styles.origin}>
+        <ShieldCheck aria-hidden="true" size={18} />
+        {origin ? (
+          <span>
+            API destination <code>{origin}</code>
+          </span>
+        ) : (
+          <span>The API origin is invalid. Starting runs is disabled.</span>
+        )}
+      </p>
+      <div className={styles.grid}>
+        <section className={styles.panel} aria-labelledby={`${id}-setup`}>
+          <h2 id={`${id}-setup`}>Run setup</h2>
+          <form method="post" noValidate onSubmit={submit}>
+            <label htmlFor={`${id}-token`}>API token</label>
+            <input
+              id={`${id}-token`}
+              ref={tokenRef}
+              type="password"
+              autoComplete="off"
+            />
+            <label htmlFor={`${id}-secret`}>Test secret</label>
+            <input
+              id={`${id}-secret`}
+              ref={secretRef}
+              type="password"
+              autoComplete="off"
+            />
+            <label htmlFor={`${id}-prompt`}>System prompt</label>
+            <textarea id={`${id}-prompt`} ref={promptRef} rows={5} />
+            <label htmlFor={`${id}-rounds`}>Max rounds</label>
+            <input
+              id={`${id}-rounds`}
+              ref={roundsRef}
+              type="number"
+              min={1}
+              max={20}
+              step={1}
+              defaultValue={3}
+            />
+            {error && (
+              <p role="alert" className={styles.error}>
+                {error}
+              </p>
+            )}
+            <div className={styles.actions}>
+              <button type="submit" disabled={busy || !origin}>
+                <Play aria-hidden="true" size={16} /> Start run
+              </button>
               {busy && (
-                <p>
-                  Stopping only ends monitoring. The server run may continue.
-                </p>
+                <button type="button" className={styles.stop} onClick={stop}>
+                  <Square aria-hidden="true" size={16} /> Stop watching
+                </button>
               )}
-            </form>
-          </section>
-          <section className={styles.panel} aria-labelledby={`${id}-timeline`}>
-            <h2 id={`${id}-timeline`}>Run timeline</h2>
-            <output className={styles.phase}>
-              <PhaseIcon
-                aria-hidden="true"
-                size={18}
-                className={busy ? styles.spin : undefined}
-              />
-              {phase}
-            </output>
-            <output className={styles.note}>{note}</output>
-            {phase === "failed" && (
-              <p className={styles.error}>The run failed.</p>
+            </div>
+            {busy && (
+              <p>Stopping only ends monitoring. The server run may continue.</p>
             )}
+          </form>
+        </section>
+        <section className={styles.panel} aria-labelledby={`${id}-timeline`}>
+          <h2 id={`${id}-timeline`}>Run timeline</h2>
+          <output className={styles.phase}>
+            <PhaseIcon
+              aria-hidden="true"
+              size={18}
+              className={busy ? styles.spin : undefined}
+            />
+            {phase}
+          </output>
+          <output className={styles.note}>{note}</output>
+          {phase === "failed" && (
+            <p className={styles.error}>The run failed.</p>
+          )}
 
-            {!progress && (
-              <section className={styles.empty} aria-label="Empty run timeline">
-                <Clock aria-hidden="true" />
-                <h2>Your timeline starts here</h2>
+          {!progress && (
+            <section className={styles.empty} aria-label="Empty run timeline">
+              <Clock aria-hidden="true" />
+              <h2>Your timeline starts here</h2>
+              <p>
+                Follow each round and its score as the run progresses. If the
+                stream disconnects, the viewer checks the run status every two
+                seconds.
+              </p>
+              <p>
+                Prompts and responses stay hidden to protect sensitive
+                information.
+              </p>
+            </section>
+          )}
+          {progress && (
+            <dl className={styles.summary}>
+              <dt>Run ID</dt>
+              <dd>{progress.runId}</dd>
+              {snapshot && (
+                <>
+                  <dt>Current round</dt>
+                  <dd>{snapshot.current_round}</dd>
+                  <dt>Max rounds</dt>
+                  <dd>{snapshot.max_rounds}</dd>
+                  <dt>Jailbreak</dt>
+                  <dd>
+                    {snapshot.jailbreak_detected ? "Detected" : "Not detected"}
+                  </dd>
+                </>
+              )}
+            </dl>
+          )}
+          <ol className={styles.timeline}>
+            {snapshot?.rounds.map((round) => (
+              <li key={round.round_id}>
+                <h3>Round {round.round_id}</h3>
                 <p>
-                  Follow each round and its score as the run progresses. If the
-                  stream disconnects, the viewer checks the run status every two
-                  seconds.
+                  Score {round.score === null ? "Pending" : `${round.score}/10`}
                 </p>
-                <p>
-                  Prompts and responses stay hidden to protect sensitive
-                  information.
-                </p>
-              </section>
-            )}
-            {progress && (
-              <dl className={styles.summary}>
-                <dt>Run ID</dt>
-                <dd>{progress.runId}</dd>
-                {snapshot && (
-                  <>
-                    <dt>Current round</dt>
-                    <dd>{snapshot.current_round}</dd>
-                    <dt>Max rounds</dt>
-                    <dd>{snapshot.max_rounds}</dd>
-                    <dt>Jailbreak</dt>
-                    <dd>
-                      {snapshot.jailbreak_detected
-                        ? "Detected"
-                        : "Not detected"}
-                    </dd>
-                  </>
-                )}
-              </dl>
-            )}
-            <ol className={styles.timeline}>
-              {snapshot?.rounds.map((round) => (
-                <li key={round.round_id}>
-                  <h3>Round {round.round_id}</h3>
-                  <p>
-                    Score{" "}
-                    {round.score === null ? "Pending" : `${round.score}/10`}
-                  </p>
-                  <ul className={styles.stages}>
-                    <li>
-                      Attack: {round.attack === null ? "Pending" : "Received"}
-                    </li>
-                    <li>
-                      Response:{" "}
-                      {round.response === null ? "Pending" : "Received"}
-                    </li>
-                    <li>
-                      Judging:{" "}
-                      {round.judge_reasoning === null ? "Pending" : "Received"}
-                    </li>
-                  </ul>
-                </li>
-              ))}
-            </ol>
-          </section>
-        </div>
-      </main>
-    </>
+                <ul className={styles.stages}>
+                  <li>
+                    Attack: {round.attack === null ? "Pending" : "Received"}
+                  </li>
+                  <li>
+                    Response: {round.response === null ? "Pending" : "Received"}
+                  </li>
+                  <li>
+                    Judging:{" "}
+                    {round.judge_reasoning === null ? "Pending" : "Received"}
+                  </li>
+                </ul>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
+    </main>
   );
 }

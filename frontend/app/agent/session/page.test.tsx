@@ -292,10 +292,13 @@ describe("Agent Security session page", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Agent Security" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /agentshield/i })).toHaveAttribute(
-      "href",
-      "/",
-    );
+    // The root layout's navigation replaces the page's own brand bar.
+    expect(
+      screen.queryByRole("link", { name: /agentshield/i }),
+    ).not.toBeInTheDocument();
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("id", "main");
+    expect(main).toHaveAttribute("tabindex", "-1");
     expect(screen.getByText("http://localhost:8000")).toBeInTheDocument();
     for (const mock of Object.values(mocks)) {
       expect(mock).not.toHaveBeenCalled();
@@ -1349,6 +1352,148 @@ describe("Agent Security session page", () => {
       .join("\n");
     expect(logged).not.toContain(TOKEN);
     expect(logged).not.toContain(SECRET);
+  });
+
+  describe("exports", () => {
+    const CONTEXT = "context-PRIVATE-5521";
+    const REPORT_ID = "2f1705f6-c46e-48d3-9c3b-96ceea1dcca8";
+    const blobs: Blob[] = [];
+    const downloads: string[] = [];
+
+    function readBlob(blob: Blob): Promise<string> {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+    }
+
+    beforeEach(() => {
+      blobs.length = 0;
+      downloads.length = 0;
+      vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+        blobs.push(blob as Blob);
+        return "blob:http://localhost/session-export";
+      });
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+        function (this: HTMLAnchorElement) {
+          downloads.push(this.download);
+        },
+      );
+    });
+
+    it("exports the loaded assessment without credentials or session data", async () => {
+      const open = vi.spyOn(window, "open").mockImplementation(() => null);
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      renderPage();
+      fireEvent.change(screen.getByLabelText(/context/i), {
+        target: { value: CONTEXT },
+      });
+      await createWith(TOKEN, SECRET);
+      await submitRiskySample();
+      expect(
+        screen.queryByRole("button", { name: "Download JSON" }),
+      ).not.toBeInTheDocument();
+
+      await click("Evaluate");
+      expect(await screen.findByText("Warning")).toBeInTheDocument();
+      await click("Download JSON");
+      await click("Download Markdown");
+
+      expect(downloads).toHaveLength(2);
+      expect(downloads[0]).toMatch(
+        new RegExp(
+          `^agentshield-assessment-${REPORT_ID}-\\d{8}T\\d{6}\\.json$`,
+        ),
+      );
+      expect(downloads[1]).toMatch(
+        new RegExp(`^agentshield-assessment-${REPORT_ID}-\\d{8}T\\d{6}\\.md$`),
+      );
+      expect(
+        screen.getByText(`Started the download of ${downloads[1]}.`).tagName,
+      ).toBe("OUTPUT");
+      const [json, markdown] = await Promise.all(blobs.map(readBlob));
+      for (const text of [json, markdown]) {
+        for (const value of [TOKEN, SECRET, SID, CONTEXT]) {
+          expect(text).not.toContain(value);
+        }
+        for (const event of recordedRisky.events.events) {
+          expect(text).not.toContain(event.id);
+        }
+      }
+      expect(JSON.parse(json)).toMatchObject({
+        format: "agentshield.assessment-export",
+        source: "session",
+        verdict: "WARNING",
+        report: { id: REPORT_ID },
+      });
+      expect(markdown).toContain("Verdict\\: Warning \\(WARNING\\)");
+      expect(markdown).not.toContain("Recorded sample");
+      expect(open).not.toHaveBeenCalled();
+      expect(setItem).not.toHaveBeenCalled();
+      expect(localStorage).toHaveLength(0);
+      expect(sessionStorage).toHaveLength(0);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(document.documentElement.outerHTML).not.toContain(TOKEN);
+      expect(document.documentElement.outerHTML).not.toContain(SECRET);
+    });
+
+    it("says why nothing can be exported when the server sent no report", async () => {
+      const failedInfo = { ...recordedRisky.info, status: "failed" as const };
+      mocks.waitForEvaluation.mockImplementation(
+        async (_client, _id, _signal, onInfo) => {
+          onInfo(failedInfo);
+          return { outcome: "failed", info: failedInfo };
+        },
+      );
+      mocks.fetchAssessment.mockResolvedValue({
+        score: {
+          ...recordedRisky.score,
+          score: null,
+          status: "failed",
+          error: "Evaluation failed",
+        },
+        report: {
+          ...recordedRisky.report,
+          report: null,
+          status: "failed",
+          error: "Evaluation failed",
+        },
+      });
+      renderPage();
+      await createWith();
+      await submitRiskySample();
+
+      await click("Evaluate");
+      expect(await screen.findByText("Assessment loaded.")).toBeInTheDocument();
+
+      for (const name of ["Download JSON", "Download Markdown"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toBeDisabled();
+        expect(button).toHaveAccessibleDescription(
+          "Nothing to export: the server returned no report for this assessment.",
+        );
+      }
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it("removes the exports when the session is forgotten", async () => {
+      renderPage();
+      await createWith();
+      await submitRiskySample();
+      await click("Evaluate");
+      await screen.findByText("Warning");
+      await click("Download JSON");
+
+      await click("Forget session");
+
+      expect(
+        screen.queryByRole("button", { name: "Download JSON" }),
+      ).not.toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent("Started the download");
+    });
   });
 
   describe("when the session is forgotten or replaced while a request is pending", () => {
