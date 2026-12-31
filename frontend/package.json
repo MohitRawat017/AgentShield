@@ -9,9 +9,10 @@
     "start": "next start",
     "test": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:e2e": "vitest run --config vitest.e2e.config.mts",
     "test:watch": "vitest watch",
     "type-check": "tsc --noEmit",
-    "lint": "biome lint app postcss.config.mjs vitest.config.mts"
+    "lint": "biome lint app e2e postcss.config.mjs vitest.config.mts vitest.e2e.config.mts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
