@@ -32,9 +32,9 @@ export default function SettingsPage() {
                 <>
                   The configured API origin is invalid, so the LLM Arena, Agent
                   Security and the API status check are disabled. It must be an
-                  HTTPS origin, or HTTP on <code>localhost</code>,{" "}
-                  <code>127.x.x.x</code> or <code>[::1]</code>, with no path,
-                  query, fragment or credentials.
+                  HTTPS origin, or HTTP on <code>localhost</code> or{" "}
+                  <code>127.x.x.x</code>, with no path, query, fragment or
+                  credentials.
                 </>
               )}
             </dd>
@@ -47,7 +47,10 @@ export default function SettingsPage() {
               The destination comes from{" "}
               <code>NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN</code> when the frontend
               is built, and defaults to <code>{DEFAULT_API_ORIGIN}</code>.
-              Changing it needs a new build.
+              Changing it needs a new build. A production build also writes it
+              into the Content-Security-Policy and stops with an error when the
+              policy cannot name it, such as an IPv6 address like{" "}
+              <code>[::1]</code>.
             </dd>
           </div>
           <div className={styles.fact}>
