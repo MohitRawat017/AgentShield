@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, X } from "lucide-react";
 import { ArenaArt, AgentArt } from "./art";
@@ -85,7 +86,13 @@ export default function Home() {
       <main>
         <h1>Choose a testing mode</h1>
         <p className="intro">
-          Pick a security scenario to walk through with local sample data.
+          Explore local walkthroughs of the two AgentShield testing modes.{" "}
+          <Link
+            href="/llm/arena"
+            className="text-lg font-semibold text-emerald-800 underline underline-offset-4 hover:text-emerald-700"
+          >
+            Open live LLM Arena
+          </Link>
         </p>
         <div className="cards">
           {modes.map(({ name, tone, Art, text }, index) => (

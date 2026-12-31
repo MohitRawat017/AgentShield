@@ -3,8 +3,9 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AgentShield",
-  description: "Choose an AgentShield testing mode in an offline preview.",
+  title: "AgentShield | Testing Walkthroughs and Live LLM Arena",
+  description:
+    "Explore local walkthroughs of the two AgentShield testing modes, or open the live LLM Arena.",
 };
 
 const systemFontStack =
