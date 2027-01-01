@@ -143,16 +143,21 @@ them.
 
 ### API keys
 
-`AGENTSHIELD_API_KEYS` holds one or more bearer tokens separated by commas. When
-it is unset, or holds only spaces and commas, the server reads the legacy
-`RED_COUNCIL_API_KEYS` instead. Send a key as `Authorization: Bearer <key>` on
-every run and session route. With keys configured, a missing or unknown token
-gets 401. `/health`, `/openapi.json`, `/docs` and `/redoc` need no token.
+`AGENTSHIELD_API_KEYS` holds one or more bearer tokens separated by commas. Send
+a key as `Authorization: Bearer <key>` on every run and session route. With keys
+configured, a missing or unknown token gets 401. `/health`, `/openapi.json`,
+`/docs` and `/redoc` need no token.
 
-When neither variable holds a key, authentication is off (development mode).
-Requests without a token share one anonymous identity. Any token is accepted and
-used to scope ownership. Configure keys before exposing the server beyond your
-machine.
+The API container image sets `AGENTSHIELD_REQUIRE_AUTH=1`. With that setting,
+the API refuses to start unless `AGENTSHIELD_API_KEYS` holds a non-empty key,
+and a legacy `RED_COUNCIL_API_KEYS` value does not count.
+
+Without it, as in local development, the server reads the legacy
+`RED_COUNCIL_API_KEYS` when `AGENTSHIELD_API_KEYS` is unset or holds only spaces
+and commas. When neither variable holds a key, authentication is off
+(development mode). Requests without a token share one anonymous identity. Any
+token is accepted and used to scope ownership. Configure keys before exposing
+the server beyond your machine.
 
 A run or session belongs to the token that created it. Other tokens get 404.
 

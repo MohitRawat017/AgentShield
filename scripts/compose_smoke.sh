@@ -124,8 +124,9 @@ ok "API health"
 
 # --- Authentication is enforced ---
 
-# A blank AGENTSHIELD_API_KEYS (such as " , ") starts the API in development
-# mode, which accepts any token. A request without a token must get 401.
+# The API image refuses to start unless AGENTSHIELD_API_KEYS holds a key. A
+# local development API can run with authentication off and accept any token,
+# so a request without a token must get 401.
 status=$(request -o /dev/null -w '%{http_code}' \
     "$API_URL$SESSIONS/smoke-missing-session") ||
     fail "GET without a token: the request failed"

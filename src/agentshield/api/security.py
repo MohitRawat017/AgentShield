@@ -15,6 +15,7 @@ from starlette.responses import Response
 
 API_KEYS_ENV_VAR = "AGENTSHIELD_API_KEYS"
 LEGACY_API_KEYS_ENV_VAR = "RED_COUNCIL_API_KEYS"
+REQUIRE_AUTH_ENV_VAR = "AGENTSHIELD_REQUIRE_AUTH"
 
 
 def parse_csv_env_with_legacy(
@@ -48,6 +49,15 @@ def parse_api_keys(environ: Mapping[str, str] | None = None) -> frozenset[str]:
         )
     )
 
+
+# Only the primary variable is passed in, so a legacy key cannot satisfy this check.
+# Keep it above VALID_API_KEYS so a traceback that shows locals cannot expose keys.
+if os.environ.get(REQUIRE_AUTH_ENV_VAR) == "1" and not parse_api_keys(
+    {API_KEYS_ENV_VAR: os.environ.get(API_KEYS_ENV_VAR, "")}
+):
+    raise RuntimeError(
+        f"{REQUIRE_AUTH_ENV_VAR}=1 requires at least one key in {API_KEYS_ENV_VAR}."
+    )
 
 VALID_API_KEYS: frozenset[str] = parse_api_keys()
 

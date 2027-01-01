@@ -92,7 +92,8 @@ export AGENTSHIELD_API_KEYS="local-dev-key"
 
 `AGENTSHIELD_API_KEYS` and `AGENTSHIELD_CORS_ORIGINS` take precedence when set;
 when either is unset or blank, AgentShield falls back to legacy
-`RED_COUNCIL_API_KEYS` and `RED_COUNCIL_CORS_ORIGINS`. See
+`RED_COUNCIL_API_KEYS` and `RED_COUNCIL_CORS_ORIGINS`. The API container image
+[requires `AGENTSHIELD_API_KEYS`](#deployment-with-docker-compose). See
 [.env.example](.env.example) for provider settings and
 [Configuration and authentication](BACKEND.md#configuration-and-authentication)
 for API keys, CORS and the rate limit. For Vertex AI, configure Google Cloud
@@ -166,10 +167,12 @@ curl -N "http://127.0.0.1:8000/runs/$RUN_ID/stream" \
   -H "Authorization: Bearer local-dev-key"
 ~~~
 
-When both `AGENTSHIELD_API_KEYS` and legacy `RED_COUNCIL_API_KEYS` are unset
-or blank, authentication is off: requests without a token are accepted, and any
-token is accepted and used to scope ownership. Configure API keys before
-exposing the server beyond a local development environment.
+With `agentshield api` in local development, authentication is off when both
+`AGENTSHIELD_API_KEYS` and legacy `RED_COUNCIL_API_KEYS` are unset or blank:
+requests without a token are accepted, and any token is accepted and used to
+scope ownership. The API container image instead refuses to start without a key
+in `AGENTSHIELD_API_KEYS`. Configure API keys before exposing the server beyond a
+local development environment.
 
 ## Frontend
 
@@ -293,6 +296,10 @@ To generate a token, use
   container. The image also has no seeded knowledge base, so arena attacks would
   get no retrieved patterns. Agent Security sessions need no provider.
 - Every `docker compose` command, including `down`, needs `AGENTSHIELD_API_KEYS`.
+- The API image sets `AGENTSHIELD_REQUIRE_AUTH=1`, so the API refuses to start
+  unless `AGENTSHIELD_API_KEYS` holds a non-empty key. Whitespace, commas and a
+  legacy `RED_COUNCIL_API_KEYS` do not count. Local development does not set
+  this flag.
 
 While the stack runs, open a second shell with the same
 `AGENTSHIELD_API_KEYS`, run the smoke script, then stop the stack. The script

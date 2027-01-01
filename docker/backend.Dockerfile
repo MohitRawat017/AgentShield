@@ -22,9 +22,12 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.11.15-slim@sha256:90744cff8f32887f075c47d747a173ff333e9e98801667af93c357fa9f5e28ff AS runtime
 
+# AGENTSHIELD_REQUIRE_AUTH=1 makes the API refuse to start without a key in
+# AGENTSHIELD_API_KEYS.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    AGENTSHIELD_REQUIRE_AUTH=1
 
 WORKDIR /app
 
