@@ -1181,6 +1181,131 @@ describe("Agent Security session page", () => {
     });
   });
 
+  describe("when events without ids are edited after a partial submit", () => {
+    const events = speechEvents(0, 150).map(({ event_type, content }) => ({
+      event_type,
+      content,
+    }));
+    const edited = { event_type: "speech", content: "edited" };
+
+    // Batch 1 is stored and batch 2 is rejected.
+    async function rejected(input = events) {
+      const server = await eventServer([]);
+      const serve = globalThis.fetch;
+      let posts = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+          init?.method === "POST" && ++posts === 2
+            ? jsonResponse({ detail: "Invalid events" }, 422)
+            : serve(input, init),
+        ),
+      );
+      renderPage();
+      await createWith();
+      setEvents(input);
+      await click("Submit events");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Batch 2 of 2 failed.",
+      );
+      expect(server.stored).toHaveLength(100);
+      return server;
+    }
+
+    async function resubmit(value: unknown) {
+      setEvents(value);
+      await click("Submit events");
+      await screen.findByText(/^Accepted 50 of \d+ sent events/);
+    }
+
+    it("stores only 150 after the last event is edited", async () => {
+      const server = await rejected();
+
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Events are missing" }),
+      );
+      await resubmit([...events.slice(0, -1), edited]);
+
+      expect(server.posts.at(-1)).toMatchObject({
+        capture_issues: ["MISSING"],
+      });
+      expect(server.stored).toHaveLength(150);
+      expect(server.stored.at(-1)).toMatchObject(edited);
+    });
+
+    it("keeps an accepted explicit id if a correction omits it", async () => {
+      const mixed = events.map((event) => ({ ...event }));
+      Object.assign(mixed[0], { id: eventId(0) });
+      const server = await rejected(mixed);
+      await resubmit([...events.slice(0, -1), edited]);
+      expect(server.stored).toHaveLength(150);
+      expect(server.stored[0]).toMatchObject({ id: eventId(0) });
+    });
+
+    it("does not start recovery for a failed capture-issues-only send", async () => {
+      const server = await eventServer([2]);
+      renderPage();
+      await createWith();
+      setEvents([events[0]]);
+      await click("Submit events");
+      await screen.findByText(/^Accepted 1 of 1 sent/);
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Events are missing" }),
+      );
+      await click("Submit events");
+      await screen.findByRole("alert");
+      await click("Retry last submission");
+      expect(screen.queryByRole("button", { name: "End recovery" })).toBeNull();
+      setEvents([edited]);
+      await click("Submit events");
+      expect(server.stored).toHaveLength(2);
+    });
+
+    it("stores each identical repeat after the accepted rows", async () => {
+      const server = await rejected();
+
+      await resubmit([...events.slice(0, -2), edited, edited]);
+
+      expect(server.stored).toHaveLength(150);
+      expect(server.stored.slice(-2)).toMatchObject([edited, edited]);
+    });
+
+    it("refuses an ambiguous reorder of accepted rows", async () => {
+      const server = await rejected();
+
+      setEvents([events[1], events[0], ...events.slice(2)]);
+      await click("Submit events");
+
+      expect(mocks.submitPrepared).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("alert")).not.toHaveTextContent("Batch 2 of 2");
+      expect(server.stored).toHaveLength(100);
+    });
+
+    it("does not duplicate after a lost response and an edit", async () => {
+      // Batch 1 is stored, but its response is lost.
+      const server = await eventServer([1]);
+      renderPage();
+      await createWith();
+      setEvents(events);
+      await click("Submit events");
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Batch 1 of 2 failed.",
+      );
+      await screen.findByText("Showing events 1 to 100 of 100.");
+
+      setEvents([edited, ...events.slice(1)]);
+      await click("Submit events");
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "may already be stored",
+      );
+      expect(server.posts).toHaveLength(1);
+
+      await resubmit([...events.slice(0, -1), edited]);
+
+      expect(server.stored).toHaveLength(150);
+    });
+  });
+
   it("goes idle when Check status finds no evaluation running", async () => {
     const actual =
       await vi.importActual<typeof import("./workflow")>("./workflow");

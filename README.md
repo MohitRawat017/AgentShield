@@ -233,6 +233,10 @@ Exports hold the score and report the server returned. They leave out the token,
 target secret, session id, context and event list, but findings can quote short
 excerpts of events.
 
+If a batch fails, correct the rejected events and resubmit the full array.
+Keep accepted or unconfirmed events unchanged in their original positions.
+Use **End recovery** only to start different input, leaving out stored events.
+
 If session creation fails, the masked credentials stay in the form for retry.
 Choose **Discard pending credentials** to clear them. Leaving the token blank
 reuses the last successful token on that page.

@@ -317,6 +317,8 @@ export default function AgentSessionPage() {
   const [submitError, setSubmitError] = useState("");
   const [submitStatus, setSubmitStatus] = useState<string[]>([]);
   const [canRetry, setCanRetry] = useState(false);
+  // Mirrors whether the ledger holds row ids for an unfinished submission.
+  const [recovering, setRecovering] = useState(false);
 
   const [page, setPage] = useState<GetEventsResponse | null>(null);
   const [offset, setOffset] = useState(0);
@@ -381,6 +383,7 @@ export default function AgentSessionPage() {
     setSubmitError("");
     setSubmitStatus([]);
     setCanRetry(false);
+    setRecovering(false);
     setPage(null);
     setOffset(0);
     setLoadingPage(false);
@@ -589,8 +592,18 @@ export default function AgentSessionPage() {
       if (ctx.live()) {
         busyRef.current = false;
         setSubmitting(false);
+        setRecovering(ctx.session.ledger.recovery !== null);
       }
     }
+  }
+
+  // The user's choice to stop matching id-less events by position.
+  function endRecovery() {
+    const ctx = scope();
+    if (!ctx || busyRef.current) return;
+    ctx.session.ledger.recovery = null;
+    setRecovering(false);
+    setSubmitError("");
   }
 
   function submit() {
@@ -1077,7 +1090,9 @@ export default function AgentSessionPage() {
             and 1 MiB. Events without an id get one when you submit. Submitting
             unchanged text again reuses those ids, so the server does not store
             the events twice. After you edit the text, events without an id get
-            new ids.
+            new ids. The exception is a submission that was not fully confirmed:
+            its events keep their ids by position until a resubmission succeeds
+            or you end recovery.
           </p>
           <fieldset className={styles.fieldset}>
             <legend>Sample data</legend>
@@ -1157,6 +1172,27 @@ export default function AgentSessionPage() {
               <RotateCw aria-hidden="true" size={16} /> Retry last submission
             </button>
           </div>
+          {active && recovering && !submitting && (
+            <>
+              <p className={styles.hint}>
+                A submission was not fully confirmed. To finish it, submit the
+                whole array again, with any fixes. Events that are stored, or
+                may be, must stay unchanged in the same positions, and are not
+                stored twice. To submit different events instead, choose End
+                recovery. Edited events without an id then get new ids, so leave
+                out any already listed under Stored events.
+              </p>
+              <div className={styles.actions}>
+                <button
+                  type="button"
+                  className={styles.secondary}
+                  onClick={endRecovery}
+                >
+                  End recovery
+                </button>
+              </div>
+            </>
+          )}
           {session && !active && (
             <p className={styles.hint}>
               This session no longer accepts events because its evaluation has

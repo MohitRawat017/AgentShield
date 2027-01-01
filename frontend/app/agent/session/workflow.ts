@@ -241,6 +241,11 @@ export type Ledger = {
    * `storedBytes` follows the server's Python number spelling.
    */
   storedBytes: number;
+  /**
+   * IDs by position for an unfinished submission. Include explicit IDs too,
+   * in case an edit drops one from a stored row.
+   */
+  recovery: ReadonlyMap<number, string> | null;
 };
 
 export function newLedger(): Ledger {
@@ -250,6 +255,7 @@ export function newLedger(): Ledger {
     captureIssues: new Set(),
     totalEvents: 0,
     storedBytes: 0,
+    recovery: null,
   };
 }
 
@@ -342,6 +348,8 @@ export type PreparedSubmission = {
   readonly counts: SubmissionCounts;
   /** Ids given to events without one, in input order. See `reuseIds`. */
   readonly assignedIds: readonly string[];
+  /** All ids keyed by input position. See `Ledger.recovery`. */
+  readonly rowIds: ReadonlyMap<number, string>;
   /**
    * Every event was already stored, so the single batch resends one stored
    * event unchanged to carry capture issues the page has not sent yet. The
@@ -518,6 +526,7 @@ export function prepareSubmission(
   let duplicatesInInput = 0;
   let alreadyStored = 0;
   const assigned: string[] = [];
+  const rowIds = new Map<number, string>();
   const seen = new Map<string, { entry: LedgerEntry; index: number }>();
   const events: PreparedEvent[] = [];
 
@@ -553,8 +562,11 @@ export function prepareSubmission(
       );
     }
     let candidate: Record<string, unknown> = rest;
+    let reused = false;
     if (!Object.hasOwn(rest, "id")) {
-      const id = makeId();
+      const held = ledger.recovery?.get(index);
+      reused = held !== undefined;
+      const id = held ?? makeId();
       assigned.push(id);
       candidate = { id, ...rest };
       assignedIds += 1;
@@ -568,6 +580,7 @@ export function prepareSubmission(
     }
     const event = result.data;
     const key = String(event.id).toLowerCase();
+    rowIds.set(index, key);
     const entry = ledgerEntry(event);
 
     const earlier = seen.get(key);
@@ -589,13 +602,26 @@ export function prepareSubmission(
         alreadyStored += 1;
         continue;
       }
-      return storedConflict(index);
+      return reused ? recoveryConflict(index, true) : storedConflict(index);
     }
     const attempted = ledger.attempted.get(key);
     if (attempted && !sameContent(attempted, entry)) {
-      return attemptedConflict(index);
+      return reused ? recoveryConflict(index, false) : attemptedConflict(index);
     }
     events.push({ key, index, event, entry });
+  }
+
+  // Id-less rows are matched by position, so every row that is stored or may be
+  // must still be there: id-less at its position, or anywhere with its id.
+  // Otherwise it could be stored twice or skipped. All-explicit input is exempt.
+  if (assigned.length > 0) {
+    for (const [index, id] of ledger.recovery ?? []) {
+      const key = id.toLowerCase();
+      const stored = ledger.confirmed.has(key);
+      if ((stored || ledger.attempted.has(key)) && !seen.has(key)) {
+        return recoveryConflict(index, stored);
+      }
+    }
   }
 
   return plan(
@@ -610,6 +636,15 @@ export function prepareSubmission(
       alreadyStored,
     },
     assigned,
+    rowIds,
+  );
+}
+
+function recoveryConflict(index: number, stored: boolean): PrepareResult {
+  const position = number(index + 1);
+  return fail(
+    stored ? "stored-conflict" : "attempted-conflict",
+    `Event ${position} of the unfinished submission ${stored ? "is already stored" : "may already be stored"}, but this input changes, moves or removes it. Restore it without an id at position ${position}, or choose End recovery to submit different events.`,
   );
 }
 
@@ -655,6 +690,7 @@ export function pendingRetry(
     ledger,
     { ...prepared.counts, alreadyStored },
     prepared.assignedIds,
+    prepared.rowIds,
   );
 }
 
@@ -677,6 +713,7 @@ function plan(
   ledger: Ledger,
   counts: SubmissionCounts,
   assignedIds: readonly string[],
+  rowIds: ReadonlyMap<number, string>,
 ): PrepareResult {
   if (events.length === 0) {
     const unsent = captureIssues.some(
@@ -693,6 +730,7 @@ function plan(
         captureIssues,
         counts,
         assignedIds,
+        rowIds,
         captureIssuesOnly: carrier !== null,
       },
     };
@@ -741,6 +779,7 @@ function plan(
       captureIssues,
       counts,
       assignedIds,
+      rowIds,
       captureIssuesOnly: false,
     },
   };
@@ -823,6 +862,18 @@ export type SubmitProgress = {
   readonly totalEvents: number;
 };
 
+// Explicit IDs already identify their events. A separate explicit-only send
+// must not replace a pending recovery, nor should a capture-issues-only send.
+function holdRows(prepared: PreparedSubmission, ledger: Ledger): void {
+  if (prepared.events.length === 0 || prepared.assignedIds.length === 0) return;
+  for (const key of prepared.rowIds.values()) {
+    if (ledger.confirmed.has(key) || ledger.attempted.has(key)) {
+      ledger.recovery = prepared.rowIds;
+      return;
+    }
+  }
+}
+
 export async function submitPrepared(
   client: Client,
   sessionId: string,
@@ -872,6 +923,7 @@ export async function submitPrepared(
       if (isRejection(error)) {
         for (const key of fresh) ledger.attempted.delete(key);
       }
+      holdRows(prepared, ledger);
       throw new SubmissionError(index, succeeded, batches, error);
     }
     for (const item of pending) {
@@ -901,6 +953,11 @@ export async function submitPrepared(
       accepted,
       totalEvents: ledger.totalEvents,
     });
+  }
+  // Id-less rows were sent and stored, so recovery is over. A run that sent no
+  // rows (only capture issues) leaves it in place.
+  if (prepared.events.length > 0 && prepared.assignedIds.length > 0) {
+    ledger.recovery = null;
   }
   return {
     batch: succeeded,
