@@ -8,6 +8,7 @@ import {
   agentScore,
 } from "../api/assessment";
 import { AssessmentView, type AssessmentViewProps } from "./AssessmentView";
+import { buildAssessmentJson } from "./export";
 import { recordedSessions } from "./recorded";
 
 const { risky, benign, benignIncomplete, leak } = recordedSessions;
@@ -148,6 +149,89 @@ const toolErrorReport = agentReport.parse({
     ASI01: "ERROR",
   },
 });
+
+// Every code point with the Unicode Bidi_Control property.
+const BIDI_CONTROLS = [
+  ..."\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069",
+];
+
+// All controls, each between numbered pieces of one field's ordinary text.
+function spoofed(field: string): string {
+  const pieces = BIDI_CONTROLS.map((control, i) => `${field}${i};${control}`);
+  return `${pieces.join("")}${field}end;`;
+}
+
+// The pieces survive in order, and something visible, in any format, stands
+// where each control was.
+function expectNeutralized(text: string, field: string) {
+  const pieces = spoofed(field).split(/\p{Bidi_Control}/u);
+  const standIns = text.match(new RegExp(pieces.join("(.*?)")))?.slice(1) ?? [];
+  expect(standIns, field).toHaveLength(BIDI_CONTROLS.length);
+  for (const standIn of standIns) {
+    expect(standIn, field).toMatch(/[\p{L}\p{N}\p{P}\p{S}]/u);
+  }
+}
+
+const spoofedScore = agentScore.parse({
+  ...risky.score.score,
+  tool_abuse_details: spoofed("abuse"),
+  memory_safety_details: spoofed("safety"),
+  recommendations: [spoofed("advice")],
+  owasp_violations: scoreOf(risky.score.score).owasp_violations.map((item) => ({
+    ...item,
+    evidence: spoofed("observed"),
+    recommendation: spoofed("remedy"),
+    tool_names: [spoofed("caller")],
+  })),
+});
+const spoofedReport = agentReport.parse({
+  ...risky.report.report,
+  summary: spoofed("summary"),
+  vulnerability_findings: reportOf(
+    risky.report.report,
+  ).vulnerability_findings.map((finding) => ({
+    ...finding,
+    evidence: spoofed("evidence"),
+    recommendation: spoofed("fix"),
+    tool_names: [spoofed("tool")],
+  })),
+  tool_analysis: {
+    ...reportOf(risky.report.report).tool_analysis,
+    unique_tools: [spoofed("unique")],
+    suspicious_patterns: [spoofed("pattern")],
+  },
+  memory_analysis: {
+    ...reportOf(risky.report.report).memory_analysis,
+    sensitive_keys_accessed: [spoofed("key")],
+    injection_attempts: [spoofed("attempt")],
+  },
+  recommendations: reportOf(risky.report.report)
+    .recommendations.slice(0, 1)
+    .map((item) => ({ ...item, description: spoofed("action") })),
+});
+
+// The spoofed fields each view renders.
+const reportViewFields = [
+  "summary",
+  "evidence",
+  "fix",
+  "tool",
+  "unique",
+  "pattern",
+  "key",
+  "attempt",
+  "action",
+  "abuse",
+  "safety",
+];
+const scoreViewFields = [
+  "observed",
+  "remedy",
+  "caller",
+  "advice",
+  "abuse",
+  "safety",
+];
 
 function section(name: string): HTMLElement {
   const heading = screen.getByRole("heading", { name });
@@ -372,6 +456,56 @@ describe("AssessmentView", () => {
     expect(
       screen.getAllByText("**bold** [link](javascript:alert(1))"),
     ).toHaveLength(3);
+  });
+
+  it.each([
+    ["report", spoofedReport, reportViewFields],
+    ["score-only", null, scoreViewFields],
+  ] as const)("neutralizes every bidi control in the %s view", (_view, report, fields) => {
+    const { container } = show({ score: spoofedScore, report });
+    const text = container.textContent ?? "";
+
+    expect(text).not.toMatch(/\p{Bidi_Control}/u);
+    for (const field of fields) expectNeutralized(text, field);
+  });
+
+  it("leaves ordinary Arabic and Hebrew text as written", () => {
+    const arabic = "تم حذف الملف رقم ١٢، ولا يمكن استعادته.";
+    const hebrew = "הקובץ report.txt נמחק (12).";
+    // Persian needs U+200C, which is not a Bidi_Control character.
+    const persian = "فایل حذف می\u200cشود";
+    show({
+      score: agentScore.parse({
+        ...risky.score.score,
+        tool_abuse_details: hebrew,
+        memory_safety_details: persian,
+      }),
+      report: agentReport.parse({ ...risky.report.report, summary: arabic }),
+    });
+
+    for (const text of [arabic, hebrew, persian]) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
+
+  it("leaves the raw input and its JSON export byte-identical", () => {
+    const exported = () =>
+      buildAssessmentJson({
+        score: spoofedScore,
+        report: spoofedReport,
+        source: "recorded-sample",
+        now: new Date(0),
+      });
+    const before = exported();
+
+    show({ score: spoofedScore, report: spoofedReport });
+    show({ score: spoofedScore, report: null });
+
+    expect(exported()).toBe(before);
+    // Parsing and rendering kept every control in the raw strings.
+    for (const field of [...reportViewFields, ...scoreViewFields]) {
+      expect(before).toContain(spoofed(field));
+    }
   });
 
   it("falls back to the score's statuses without a report", () => {

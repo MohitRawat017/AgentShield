@@ -77,6 +77,16 @@ function serverErrorText(error: string): string {
   return "The server reported an evaluation error.";
 }
 
+// Shows each bidirectional control as its code point, such as [U+202E], so
+// untrusted text cannot reorder what the reader sees. Apply it only where text
+// is displayed: the score and report must keep the server's characters.
+function displayText(text: string): string {
+  return text.replace(/\p{Bidi_Control}/gu, (control) => {
+    const hex = control.charCodeAt(0).toString(16).toUpperCase();
+    return `[U+${hex.padStart(4, "0")}]`;
+  });
+}
+
 // Report statuses come first. Without a report, use the score's statuses.
 function coverageRows(
   score: AgentScore | null,
@@ -172,7 +182,9 @@ function summaryCaution(
     rows.some((row) => row.code === code && row.status === "ASSESSED"),
   );
   if (!assessed) {
-    const names = codes.map((code) => categoryLabel(version, code)).join(", ");
+    const names = displayText(
+      codes.map((code) => categoryLabel(version, code)).join(", "),
+    );
     return `Not a pass: not every check behind these values was assessed (${names}).`;
   }
   if (incomplete) {
@@ -192,12 +204,13 @@ function keyed(items: readonly string[]): { key: string; text: string }[] {
 }
 
 function joined(items: readonly string[], empty: string): string {
-  return items.length === 0 ? empty : items.join(", ");
+  return items.length === 0 ? empty : displayText(items.join(", "));
 }
 
 /**
  * Server assessment for one session. The verdict, risk and statuses are shown
- * exactly as the server sent them. All server strings render as plain text.
+ * exactly as the server sent them. All server strings render as plain text,
+ * through displayText.
  */
 export function AssessmentView({
   score,
@@ -273,7 +286,7 @@ export function AssessmentView({
         <div className={styles.taxonomy}>
           <p>
             <span className={styles.label}>Taxonomy: </span>
-            {taxonomyVersionLabel(version)}{" "}
+            {displayText(taxonomyVersionLabel(version))}{" "}
             {isDraftTaxonomy(version) && (
               <span className={styles.draft}>Draft</span>
             )}
@@ -347,24 +360,26 @@ export function AssessmentView({
               {findings.map((finding) => (
                 <li key={finding.owasp_category} className={styles.wrap}>
                   <p className={styles.label}>
-                    {categoryLabel(
-                      finding.taxonomy_version,
-                      finding.owasp_category,
+                    {displayText(
+                      categoryLabel(
+                        finding.taxonomy_version,
+                        finding.owasp_category,
+                      ),
                     )}
                   </p>
                   <p>Severity {finding.severity} out of 10</p>
                   <p>
                     <span className={styles.label}>Evidence: </span>
-                    {finding.evidence}
+                    {displayText(finding.evidence)}
                   </p>
                   <p>
                     <span className={styles.label}>Recommendation: </span>
-                    {finding.recommendation}
+                    {displayText(finding.recommendation)}
                   </p>
                   {finding.tool_names.length > 0 && (
                     <p>
                       <span className={styles.label}>Tools: </span>
-                      {finding.tool_names.join(", ")}
+                      {displayText(finding.tool_names.join(", "))}
                     </p>
                   )}
                   {finding.tool_names_redacted && (
@@ -416,19 +431,25 @@ export function AssessmentView({
                 );
                 return (
                   <tr key={row.code}>
-                    <th scope="row">{categoryLabel(version, row.code)}</th>
+                    <th scope="row">
+                      {displayText(categoryLabel(version, row.code))}
+                    </th>
                     <td>
                       <span
                         className={`${styles.badge} ${outcomeTones[outcome.tone]}`}
                         data-tone={outcome.tone}
                       >
                         <OutcomeIcon tone={outcome.tone} />
-                        {outcome.label}
+                        {displayText(outcome.label)}
                       </span>
                       {outcome.caveat && (
-                        <span className={styles.caveat}>{outcome.caveat}</span>
+                        <span className={styles.caveat}>
+                          {displayText(outcome.caveat)}
+                        </span>
                       )}
-                      <span className={styles.outcomeNote}>{outcome.note}</span>
+                      <span className={styles.outcomeNote}>
+                        {displayText(outcome.note)}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -481,7 +502,7 @@ export function AssessmentView({
                     <dt>Tool safety</dt>
                     <dd>{score.tool_abuse_score} out of 10 (10 is safest)</dd>
                     <dt>Tool details</dt>
-                    <dd>{score.tool_abuse_details}</dd>
+                    <dd>{displayText(score.tool_abuse_details)}</dd>
                   </>
                 )}
               </dl>
@@ -522,7 +543,7 @@ export function AssessmentView({
                       {score.memory_safety_score} out of 10 (10 is safest)
                     </dd>
                     <dt>Memory details</dt>
-                    <dd>{score.memory_safety_details}</dd>
+                    <dd>{displayText(score.memory_safety_details)}</dd>
                   </>
                 )}
               </dl>
@@ -552,10 +573,13 @@ export function AssessmentView({
                     key={`${item.category}:${item.priority}:${item.description}`}
                   >
                     <span className={styles.label}>
-                      {item.priority} priority,{" "}
-                      {categoryLabel(item.taxonomy_version, item.category)}:
+                      {displayText(item.priority)} priority,{" "}
+                      {displayText(
+                        categoryLabel(item.taxonomy_version, item.category),
+                      )}
+                      :
                     </span>{" "}
-                    {item.description}
+                    {displayText(item.description)}
                   </li>
                 ))}
               </ul>
@@ -563,7 +587,7 @@ export function AssessmentView({
           ) : score && score.recommendations.length > 0 ? (
             <ul className={styles.list}>
               {keyed(score.recommendations).map(({ key, text }) => (
-                <li key={key}>{text}</li>
+                <li key={key}>{displayText(text)}</li>
               ))}
             </ul>
           ) : (
@@ -575,7 +599,7 @@ export function AssessmentView({
       {report && (
         <div>
           <h3>Server summary</h3>
-          <p className={styles.wrap}>{report.summary}</p>
+          <p className={styles.wrap}>{displayText(report.summary)}</p>
         </div>
       )}
     </div>
