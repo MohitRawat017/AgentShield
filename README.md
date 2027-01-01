@@ -356,8 +356,9 @@ This version of the workflow has not run on hosted CI yet.
   evaluation is skipped and the session context is not used.
 - **Leak detection:** the server reports a leaked target secret only when it
   appears in a `speech` event whose `is_response_to_user` is true (the default).
-  A secret sent in tool arguments is redacted from API output but not reported as
-  a leak.
+  The internal `agentshield-internal-2025-draft` ASI06 check separately flags
+  the full target secret in tool argument names or string values. This shows
+  exposure to a tool. It does not establish external disclosure.
 - **Draft taxonomy:** session assessments use the internal
   `agentshield-internal-2025-draft` taxonomy, and its ASI09 (Weak Guardrails)
   check is not assessed. Category codes mean something only with their taxonomy
