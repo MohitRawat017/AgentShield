@@ -1584,20 +1584,21 @@ describe("Agent Security session page", () => {
       expect(screen.queryByText("Assessment loaded.")).toBeNull();
     });
 
-    it("ignores a late delete after a new session replaced the old one", async () => {
+    it("waits for deletion before allowing a replacement", async () => {
       const pending = deferred<"deleted" | "gone">();
       mocks.deleteSession.mockReturnValueOnce(pending.promise);
       renderPage();
       await createWith();
       await click("Delete session");
 
-      await leave.replace();
+      expect(
+        screen.getByRole("button", { name: "Create new session" }),
+      ).toBeDisabled();
       await act(async () => {
         pending.resolve("deleted");
       });
-
-      expect(screen.getByText(OTHER_SID)).toBeInTheDocument();
-      expect(screen.queryByText("Session deleted on the server.")).toBeNull();
+      await screen.findByText("Session deleted on the server.");
+      await leave.replace();
     });
 
     it("aborts the old session's poll when a new session is created", async () => {
@@ -1718,6 +1719,124 @@ describe("Agent Security session page", () => {
       expect(mocks.submitPrepared.mock.calls[0][2].captureIssues).toEqual([
         "MISSING",
       ]);
+    });
+  });
+
+  describe("when a replacement session cannot be created", () => {
+    const TOKEN_B = "tok-PRIVATE-B-2290";
+    const tokenInput = () => screen.getByLabelText(/api token/i);
+    const secretInput = () => screen.getByLabelText(/target secret/i);
+    const createAgain = () => click(/create (new )?session/i);
+
+    // The client hides its token, so read it from a real request's headers.
+    async function headersSentBy(
+      client: Parameters<typeof createSession>[0],
+    ): Promise<string> {
+      const actual =
+        await vi.importActual<typeof import("./workflow")>("./workflow");
+      const request = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          jsonResponse({
+            session_id: SID,
+            events: [],
+            total_count: 0,
+            capture_issues: [],
+          }),
+      );
+      vi.stubGlobal("fetch", request);
+      await actual.fetchEventsPage(
+        client,
+        SID,
+        0,
+        new AbortController().signal,
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      return (
+        new Headers(request.mock.calls[0][1]?.headers).get("authorization") ??
+        ""
+      );
+    }
+
+    // A session under TOKEN, then a failed replacement with TOKEN_B and SECRET.
+    async function failReplacement(error: ApiError): Promise<void> {
+      renderPage();
+      await createWith();
+      mocks.createSession
+        .mockRejectedValueOnce(error)
+        .mockResolvedValueOnce(recordedBenign.created);
+      await createWith(TOKEN_B, SECRET);
+      await screen.findByRole("alert");
+      expect(screen.getByText(SID)).toBeInTheDocument();
+    }
+
+    it.each([
+      ["429", new ApiError("Request failed", 429)],
+      ["network error", new ApiError("Request failed")],
+    ])("retries the pending credentials (%s)", async (_name, error) => {
+      await failReplacement(error);
+
+      await click("Load benign sample");
+      await click("Submit events");
+      const [oldClient, oldId] = mocks.submitPrepared.mock.calls[0];
+      expect(oldId).toBe(SID);
+      expect(await headersSentBy(oldClient)).toBe(`Bearer ${TOKEN}`);
+
+      await createAgain();
+
+      expect(await screen.findByText(OTHER_SID)).toBeInTheDocument();
+      const [client, setup] = mocks.createSession.mock.calls[2];
+      expect(await headersSentBy(client)).toBe(`Bearer ${TOKEN_B}`);
+      expect(setup.targetSecret).toBe(SECRET);
+      expect(tokenInput()).toHaveValue("");
+      expect(secretInput()).toHaveValue("");
+    });
+
+    it("blocks session removal during replacement and clears pending values on navigation", async () => {
+      const view = renderPage();
+      await createWith();
+      const pending = deferred<typeof recordedBenign.created>();
+      mocks.createSession.mockReturnValueOnce(pending.promise);
+      await createWith(TOKEN_B, SECRET);
+      for (const name of [
+        "Delete session",
+        "Forget session",
+        "Discard pending credentials",
+      ]) {
+        expect(screen.getByRole("button", { name })).toBeDisabled();
+      }
+      const inputs = [tokenInput(), secretInput()];
+      view.unmount();
+      for (const input of inputs) expect(input).toHaveValue("");
+    });
+
+    it("rejects a whitespace replacement token without using the current token", async () => {
+      renderPage();
+      await createWith();
+      await createWith("   ", SECRET);
+      expect(mocks.createSession).toHaveBeenCalledTimes(1);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /valid API token/,
+      );
+      expect(secretInput()).toHaveValue(SECRET);
+    });
+
+    it("keeps masked fields after an invalid token until discarded", async () => {
+      await failReplacement(new ApiError("Request failed", 401));
+      for (const input of [tokenInput(), secretInput()]) {
+        expect(input).toHaveAttribute("type", "password");
+      }
+      expect(tokenInput()).toHaveValue(TOKEN_B);
+      expect(secretInput()).toHaveValue(SECRET);
+
+      await click("Discard pending credentials");
+
+      expect(tokenInput()).toHaveValue("");
+      expect(secretInput()).toHaveValue("");
+      // A blank form reuses the current session's token, with no secret.
+      await createAgain();
+      const [client, setup] = mocks.createSession.mock.calls[2];
+      expect(await headersSentBy(client)).toBe(`Bearer ${TOKEN}`);
+      expect(setup.targetSecret).toBeFalsy();
     });
   });
 });

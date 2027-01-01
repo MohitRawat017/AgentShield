@@ -381,9 +381,7 @@ describe("Agent Security page with recorded API responses", () => {
     expect(
       await screen.findByText("The server did not accept this API token."),
     ).toHaveAttribute("role", "alert");
-    expect(screen.getByLabelText<HTMLInputElement>(/api token/i).value).toBe(
-      "",
-    );
+    expect(screen.getByLabelText(/api token/i)).toHaveValue("tok-wrong-0000");
     expect(
       screen.getByText("No session yet. Create one to submit events."),
     ).toBeInTheDocument();

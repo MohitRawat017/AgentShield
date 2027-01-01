@@ -233,10 +233,14 @@ Exports hold the score and report the server returned. They leave out the token,
 target secret, session id, context and event list, but findings can quote short
 excerpts of events.
 
-The app never stores API tokens or test secrets. They stay in page memory: the
-app writes no cookies, local storage or session storage, and puts neither in
-URLs. Reloading or leaving the page clears them. If your browser offers to save
-them as a password, decline.
+If session creation fails, the masked credentials stay in the form for retry.
+Choose **Discard pending credentials** to clear them. Leaving the token blank
+reuses the last successful token on that page.
+
+The app keeps API tokens and test secrets in page memory only. It writes no
+cookies, local storage or session storage, and puts neither value in URLs.
+Reloading or leaving the page clears them. If your browser offers to save them
+as a password, decline.
 
 ### Frontend tests
 

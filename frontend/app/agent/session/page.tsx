@@ -333,7 +333,12 @@ export default function AgentSessionPage() {
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
+    // Refs are detached before this cleanup runs, so keep the inputs here.
+    const tokenInput = tokenRef.current;
+    const secretInput = secretRef.current;
     return () => {
+      if (tokenInput) tokenInput.value = "";
+      if (secretInput) secretInput.value = "";
       controller.abort();
       lifetime.current = null;
       generation.current += 1;
@@ -388,11 +393,18 @@ export default function AgentSessionPage() {
     setAssessment(null);
   }
 
+  function discardCredentials(): void {
+    setSetupError("");
+    if (tokenRef.current) tokenRef.current.value = "";
+    if (secretRef.current) secretRef.current.value = "";
+  }
+
   // Abort all work for the session and ignore anything still in flight.
   function endSession(message: string): void {
     generation.current += 1;
     current.current?.controller.abort();
     current.current = null;
+    discardCredentials();
     resetSessionState();
     // Capture issues describe the events of the session that just ended.
     setIssues([]);
@@ -424,13 +436,11 @@ export default function AgentSessionPage() {
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const token = tokenRef.current?.value.trim() ?? "";
+    const token = tokenRef.current?.value ?? "";
     const targetSecret = secretRef.current?.value ?? "";
     const context = contextRef.current?.value ?? "";
-    if (tokenRef.current) tokenRef.current.value = "";
-    if (secretRef.current) secretRef.current.value = "";
     const pageLife = lifetime.current;
-    if (!origin || !pageLife || creatingRef.current) return;
+    if (!origin || !pageLife || creatingRef.current || deleting) return;
     setSetupError("");
     let api = client.current;
     if (token) {
@@ -456,6 +466,7 @@ export default function AgentSessionPage() {
         pageLife.signal,
       );
       if (pageLife.signal.aborted) return;
+      discardCredentials();
       // Replace the previous session only once the new one exists.
       const replaced = current.current !== null;
       generation.current += 1;
@@ -840,7 +851,7 @@ export default function AgentSessionPage() {
 
   async function remove() {
     const ctx = scope();
-    if (!ctx || deleting) return;
+    if (!ctx || deleting || creatingRef.current) return;
     setDeleting(true);
     setSessionError("");
     try {
@@ -917,6 +928,7 @@ export default function AgentSessionPage() {
               ref={tokenRef}
               type="password"
               autoComplete="off"
+              disabled={creating}
               aria-describedby={`${id}-token-hint`}
             />
             <p id={`${id}-token-hint`} className={styles.hint}>
@@ -932,6 +944,7 @@ export default function AgentSessionPage() {
               ref={secretRef}
               type="password"
               autoComplete="off"
+              disabled={creating}
               aria-describedby={`${id}-secret-hint`}
             />
             <p id={`${id}-secret-hint`} className={styles.hint}>
@@ -956,7 +969,7 @@ export default function AgentSessionPage() {
               </p>
             )}
             <div className={styles.actions}>
-              <button type="submit" disabled={creating || !origin}>
+              <button type="submit" disabled={creating || deleting || !origin}>
                 {creating ? (
                   <LoaderCircle
                     aria-hidden="true"
@@ -968,7 +981,19 @@ export default function AgentSessionPage() {
                 )}
                 {session ? "Create new session" : "Create session"}
               </button>
+              <button
+                type="button"
+                className={styles.secondary}
+                onClick={discardCredentials}
+                disabled={creating}
+              >
+                Discard pending credentials
+              </button>
             </div>
+            <p className={styles.hint}>
+              If creation fails, the token and target secret stay filled in.
+              Create again to retry with them, or discard them.
+            </p>
             {session && (
               <p className={styles.hint}>
                 A new session replaces the current one on this page.
@@ -1002,7 +1027,7 @@ export default function AgentSessionPage() {
                   type="button"
                   className={styles.danger}
                   onClick={remove}
-                  disabled={deleting}
+                  disabled={deleting || creating}
                 >
                   <Trash2 aria-hidden="true" size={16} /> Delete session
                 </button>
@@ -1010,6 +1035,7 @@ export default function AgentSessionPage() {
                   type="button"
                   className={styles.secondary}
                   onClick={forget}
+                  disabled={creating || deleting}
                 >
                   <LogOut aria-hidden="true" size={16} /> Forget session
                 </button>
