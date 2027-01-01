@@ -223,7 +223,7 @@ serves the pages; the container image runs the standalone server instead.
 | Route | What it does |
 | --- | --- |
 | `/` | Introduces the two modes with fixed sample walkthroughs and links to the live pages. |
-| `/llm/arena` | Starts a run from a token, test secret, system prompt and round count. Follows rounds and scores over SSE and polls every 2 seconds if the stream drops. Prompts and responses are not shown. **Stop watching** ends the local view only. |
+| `/llm/arena` | Starts a run from a token, test secret, system prompt and round count. Follows rounds and scores over SSE and falls back to polling if the stream drops or is temporarily unavailable. Prompts and responses are not shown. **Stop watching** ends the local view only. |
 | `/agent/session` | Creates a session, submits JSON events or sample data, lists redacted events, runs the evaluation, shows the server's verdict and report, exports them as JSON or Markdown, and deletes or forgets the session. |
 | `/reports` | Shows four recorded synthetic assessments (server verdicts Warning, Secure, Insufficient evidence and Vulnerable) and exports them as JSON or Markdown. They are fixtures, not a history of your sessions. |
 | `/dashboard` | Checks `GET /health` on request, without a token, and lists the API limits as fixed text. |
@@ -232,6 +232,11 @@ serves the pages; the container image runs the standalone server instead.
 Exports hold the score and report the server returned. They leave out the token,
 target secret, session id, context and event list, but findings can quote short
 excerpts of events.
+
+Arena polls normally run every two seconds. Requests and idle streams time
+out after 20 seconds. The viewer retries a failed status check up to five
+times, waiting longer after rate limits. If monitoring stops, the run may
+still be active. The viewer never automatically resubmits the run.
 
 If a batch fails, correct the rejected events and resubmit the full array.
 Keep accepted or unconfirmed events unchanged in their original positions.

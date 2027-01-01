@@ -8,7 +8,9 @@ import {
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runArena } from "./monitor";
+import { ApiError } from "../../api/client";
+import type { ArenaSnapshot } from "../../api/runs";
+import { type ArenaUpdate, runArena } from "./monitor";
 import Page from "./page";
 
 vi.mock("./monitor", () => ({ runArena: vi.fn() }));
@@ -64,6 +66,53 @@ async function stopWatching(): Promise<void> {
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: /stop watching/i }));
   });
+}
+
+const round: ArenaSnapshot["rounds"][number] = {
+  round_id: 1,
+  attack: "attack",
+  response: "response",
+  judge_reasoning: "reasoning",
+  score: 1,
+  defense: null,
+  verification: null,
+  timestamp: "2026-01-01T00:00:00Z",
+};
+
+const finished: ArenaSnapshot = {
+  run_id: "run-1",
+  state: "DONE",
+  status: "SECURE",
+  system_prompt: null,
+  initial_target_prompt: "target",
+  current_round: 1,
+  max_rounds: 1,
+  defense_cycle_count: 0,
+  max_defense_cycles: 0,
+  winner: null,
+  error: null,
+  jailbreak_detected: false,
+  logs: [],
+  rounds: [round],
+};
+
+function reportRun(
+  phase: ArenaUpdate["phase"],
+  snapshot: ArenaSnapshot | null,
+  error?: Error,
+): void {
+  mockedRunArena.mockImplementation(async (...args) => {
+    args[3]({ runId: "run-1", phase, snapshot });
+    if (error) throw error;
+  });
+}
+
+function shownPhase(): HTMLElement | undefined {
+  return screen.getAllByRole("status")[0];
+}
+
+function shownJailbreak(): Element | null {
+  return screen.getByText("Jailbreak").nextElementSibling;
 }
 
 describe("Arena page", () => {
@@ -202,5 +251,132 @@ describe("Arena page", () => {
     expect(
       screen.queryByRole("button", { name: /stop watching/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    429,
+    503,
+    undefined,
+  ])("reports an unresolved run after status %s without suggesting a retry", async (status) => {
+    reportRun("polling", null, new ApiError("Request failed", status));
+    renderPage();
+    fillForm();
+
+    await startRun();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Run outcome unresolved. It may still be running on the server.",
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/try again/i);
+    expect(shownPhase()).toHaveTextContent("monitoring interrupted");
+  });
+
+  it("asks to check access when auth fails after the run was created", async () => {
+    reportRun("polling", null, new ApiError("Request failed", 401));
+    renderPage();
+    fillForm();
+
+    await startRun();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Check your API token and access. Run outcome unresolved.",
+    );
+  });
+
+  it("suggests a retry when the start itself is rate limited", async () => {
+    mockedRunArena.mockRejectedValue(new ApiError("Request failed", 429));
+    renderPage();
+    fillForm();
+
+    await startRun();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Too many requests. Wait, then try again.",
+    );
+  });
+
+  it("keeps the interrupted phase and warning when validation fails", async () => {
+    reportRun("polling", null, new ApiError("Request failed", 503));
+    renderPage();
+    fillForm();
+    await startRun();
+
+    await startRun();
+
+    expect(screen.getByText("Enter your API token.")).toBeInTheDocument();
+    expect(screen.getByText(/run outcome unresolved/i)).toBeInTheDocument();
+    expect(shownPhase()).toHaveTextContent("monitoring interrupted");
+    expect(mockedRunArena).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a stopped run stopped when the token is malformed", async () => {
+    renderPage();
+    fillForm();
+    await startRun();
+    await stopWatching();
+
+    fillForm();
+    fireEvent.change(screen.getByLabelText(/api token/i), {
+      target: { value: "bad token" },
+    });
+    await startRun();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Enter a valid API token.",
+    );
+    expect(shownPhase()).toHaveTextContent("stopped");
+    expect(screen.getByText(/monitoring stopped/i)).toBeInTheDocument();
+    expect(mockedRunArena).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a fully judged run as safe and keeps it through validation", async () => {
+    reportRun("completed", finished);
+    renderPage();
+    fillForm();
+    await startRun();
+    expect(shownJailbreak()).toHaveTextContent("Not detected");
+
+    await startRun();
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Enter your API token.",
+    );
+    expect(shownPhase()).toHaveTextContent("completed");
+    expect(shownJailbreak()).toHaveTextContent("Not detected");
+  });
+
+  it.each<[string, ArenaUpdate["phase"], Partial<ArenaSnapshot>]>([
+    ["a run still in progress", "polling", {}],
+    ["a failed run", "failed", {}],
+    ["a stale mid-run snapshot", "completed", { status: "running" }],
+    ["a snapshot with an error", "completed", { error: "judge failed" }],
+    ["a run without rounds", "completed", { rounds: [] }],
+    [
+      "a run with an unjudged round",
+      "completed",
+      { rounds: [{ ...round, score: null }] },
+    ],
+  ])("never shows %s as safe", async (_name, phase, change) => {
+    reportRun(phase, { ...finished, ...change });
+    renderPage();
+    fillForm();
+
+    await startRun();
+
+    expect(shownJailbreak()).toHaveTextContent("Unknown");
+  });
+
+  it("shows a detected jailbreak even from an incomplete snapshot", async () => {
+    reportRun("polling", {
+      ...finished,
+      status: "running",
+      jailbreak_detected: true,
+    });
+    renderPage();
+    fillForm();
+
+    await startRun();
+
+    expect(shownJailbreak()).toHaveTextContent("Detected");
   });
 });

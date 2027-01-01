@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { apiOrigin as origin } from "../../_shell/origin";
-import { ApiError, createClient } from "../../api/client";
+import { ApiError, createClient, tokenSchema } from "../../api/client";
 import { startRunRequest } from "../../api/runs";
 import styles from "./arena.module.css";
 import { type ArenaUpdate, runArena } from "./monitor";
@@ -22,10 +22,18 @@ const fieldErrors: Record<string, string> = {
   max_rounds: "Enter a valid number of rounds.",
 };
 
-function friendlyError(error: unknown): string {
+function friendlyError(error: unknown, created: boolean): string {
   const status = error instanceof ApiError ? error.status : undefined;
-  if (status === 401 || status === 403)
-    return "Check your API token and access.";
+  const denied = status === 401 || status === 403;
+  // Once a run exists, never suggest a retry: it would start a duplicate run.
+  if (created) {
+    const unresolved =
+      "Run outcome unresolved. It may still be running on the server.";
+    return denied
+      ? `Check your API token and access. ${unresolved}`
+      : unresolved;
+  }
+  if (denied) return "Check your API token and access.";
   if (status === 422) return "The API rejected the run settings.";
   if (status === 429) return "Too many requests. Wait, then try again.";
   return "Unable to monitor the run. It may still be running on the server.";
@@ -43,6 +51,7 @@ export default function ArenaPage() {
   const [progress, setProgress] = useState<ArenaUpdate | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
+  const [formError, setFormError] = useState("");
   const [note, setNote] = useState("");
 
   useEffect(
@@ -64,18 +73,23 @@ export default function ArenaPage() {
     });
     if (tokenRef.current) tokenRef.current.value = "";
     if (secretRef.current) secretRef.current.value = "";
-    setStopped(false);
-    setNote("");
-    if (!token) return setError("Enter your API token.");
+    // Rejected input leaves the previous run's phase and messages in place.
+    if (!token) return setFormError("Enter your API token.");
+    if (!tokenSchema.safeParse(token).success)
+      return setFormError("Enter a valid API token.");
     if (!input.success) {
       const field = String(input.error.issues[0]?.path[0]);
-      return setError(fieldErrors[field] ?? "Check the run settings.");
+      return setFormError(fieldErrors[field] ?? "Check the run settings.");
     }
     const controller = new AbortController();
     active.current = controller;
     const current = () =>
       active.current === controller && !controller.signal.aborted;
+    let created = false;
+    setFormError("");
     setError("");
+    setStopped(false);
+    setNote("");
     setBusy(true);
     setStarting(true);
     setProgress(null);
@@ -83,11 +97,12 @@ export default function ArenaPage() {
       const client = createClient(origin, token);
       await runArena(client, input.data, controller.signal, (next) => {
         if (!current()) return;
+        created = true;
         setStarting(false);
         setProgress(next);
       });
     } catch (caught) {
-      if (current()) setError(friendlyError(caught));
+      if (current()) setError(friendlyError(caught, created));
     } finally {
       if (current()) {
         controller.abort();
@@ -106,6 +121,21 @@ export default function ArenaPage() {
   }
 
   const snapshot = progress?.snapshot;
+  // "Not detected" is a safety claim. Only a finished, fully judged run gets it.
+  const cleared =
+    progress?.phase === "completed" &&
+    snapshot?.status === "SECURE" &&
+    snapshot.state === "DONE" &&
+    snapshot.current_round === snapshot.rounds.length &&
+    snapshot.error === null &&
+    snapshot.rounds.length > 0 &&
+    snapshot.rounds.every(
+      (round) =>
+        round.attack !== null &&
+        round.response !== null &&
+        round.judge_reasoning !== null &&
+        round.score !== null,
+    );
   const phase = stopped
     ? "stopped"
     : error
@@ -169,6 +199,11 @@ export default function ArenaPage() {
                 {error}
               </p>
             )}
+            {formError && (
+              <p role="alert" className={styles.error}>
+                {formError}
+              </p>
+            )}
             <div className={styles.actions}>
               <button type="submit" disabled={busy || !origin}>
                 <Play aria-hidden="true" size={16} /> Start run
@@ -226,7 +261,11 @@ export default function ArenaPage() {
                   <dd>{snapshot.max_rounds}</dd>
                   <dt>Jailbreak</dt>
                   <dd>
-                    {snapshot.jailbreak_detected ? "Detected" : "Not detected"}
+                    {snapshot.jailbreak_detected
+                      ? "Detected"
+                      : cleared
+                        ? "Not detected"
+                        : "Unknown"}
                   </dd>
                 </>
               )}

@@ -31,6 +31,22 @@ const run = (status: Status, runId = id) =>
 
 const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
 const complete = frame({ run_id: id, type: "complete", data: null });
+const partial = {
+  run_id: id,
+  state: "running",
+  status: "running",
+  system_prompt: null,
+  initial_target_prompt: "target",
+  current_round: 1,
+  max_rounds: 3,
+  defense_cycle_count: 0,
+  max_defense_cycles: 2,
+  winner: null,
+  error: null,
+  jailbreak_detected: false,
+  logs: ["started"],
+  rounds: [],
+};
 
 const sse = (...chunks: string[]) =>
   new Response(
@@ -70,9 +86,13 @@ function openStream(signal: AbortSignal) {
   };
 }
 
+type Handler = (request: Request) => Response | Promise<Response>;
+
 function setup(
-  stream: (request: Request) => Response,
-  status: () => Response | Promise<Response> = () => run("completed"),
+  stream: Handler,
+  status: Handler = () => run("completed"),
+  post: Handler = () =>
+    json({ run_id: id, status: "pending", message: "queued" }),
 ) {
   const requests: Request[] = [];
   const updates: ArenaUpdate[] = [];
@@ -82,19 +102,17 @@ function setup(
       const request = new Request(url, init);
       requests.push(request);
       const path = new URL(request.url).pathname;
-      if (request.method === "POST" && path === "/runs") {
-        return json({ run_id: id, status: "pending", message: "queued" });
-      }
+      if (request.method === "POST" && path === "/runs") return post(request);
       if (path === `/runs/${id}/stream`) return stream(request);
-      if (path === `/runs/${id}`) return status();
+      if (path === `/runs/${id}`) return status(request);
       return json({ detail: "Not found" }, 404);
     }),
   );
   const abort = new AbortController();
-  const start = () =>
+  const start = (value = input) =>
     runArena(
       createClient("https://api.test", "test-token"),
-      input,
+      value,
       abort.signal,
       (update) => updates.push(update),
     );
@@ -118,9 +136,70 @@ const message = (promise: Promise<void>) =>
     (error: unknown) => String(error),
   );
 
+type Failure = number | "network";
+
+const fail = (failure: Failure) =>
+  failure === "network"
+    ? Promise.reject(new TypeError("fetch failed"))
+    : Promise.resolve(json({ detail: raw }, failure));
+
+// Like real fetch: stays pending until the caller's signal aborts.
+const hang = (request: Request) =>
+  new Promise<Response>((_, reject) => {
+    const stop = () => reject(request.signal.reason);
+    if (request.signal.aborted) stop();
+    request.signal.addEventListener("abort", stop);
+  });
+
+async function drain() {
+  for (let i = 0; i < 10; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+function track(promise: Promise<void>) {
+  const state: { outcome: "pending" | "resolved" | "rejected" } = {
+    outcome: "pending",
+  };
+  promise.then(
+    () => {
+      state.outcome = "resolved";
+    },
+    () => {
+      state.outcome = "rejected";
+    },
+  );
+  return state;
+}
+
+// Advances fake time until the run settles, so tests don't depend on exact
+// timeouts, delays or retry counts. "pending" after 10 minutes means unbounded.
+async function settle(state: ReturnType<typeof track>) {
+  for (let i = 0; i < 600 && state.outcome === "pending"; i++) {
+    await drain();
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  return state.outcome;
+}
+
+// No terminal phase, no second POST, nothing left scheduled.
+function expectUnresolved({ updates, paths }: ReturnType<typeof setup>) {
+  const phases = updates.map((u) => u.phase);
+  expect(phases).not.toContain("completed");
+  expect(phases).not.toContain("failed");
+  expect(paths().filter((p) => p === "POST /runs")).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+}
+
 beforeEach(() => {
   vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "Date",
+    ],
   });
 });
 
@@ -327,7 +406,7 @@ describe("runArena", () => {
     expect(t.polls()).toBeGreaterThan(0);
   });
 
-  it("preserves the latest snapshot when complete carries null", async () => {
+  it("drops a stale snapshot when complete carries null", async () => {
     const snapshot = {
       run_id: otherId,
       state: "running",
@@ -349,8 +428,222 @@ describe("runArena", () => {
     );
     await t.start();
 
-    expect(t.updates.at(-1)).toMatchObject({ snapshot });
+    expect(t.updates.at(-1)).toMatchObject({ snapshot: null });
     expect(t.polls()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("runArena recovery", () => {
+  it.each<Failure>([
+    409,
+    429,
+    500,
+    502,
+    503,
+    504,
+    "network",
+  ])("polls after a stream %s, even if the first GET fails", async (failure) => {
+    let calls = 0;
+    const t = setup(
+      () => fail(failure),
+      () => (++calls === 1 ? fail(503) : run("completed")),
+    );
+    expect(await settle(track(t.start()))).toBe("resolved");
+
+    expect(t.polls()).toBe(2);
+    expect(t.paths().filter((p) => p === "POST /runs")).toHaveLength(1);
+    expect(t.updates.at(-1)?.phase).toBe("completed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each<Failure>([
+    409,
+    429,
+    500,
+    502,
+    503,
+    504,
+    "network",
+  ])("retries a GET %s after a delay", async (failure) => {
+    let calls = 0;
+    const t = setup(
+      () => sse(),
+      () => (++calls <= 2 ? fail(failure) : run("completed")),
+    );
+    const state = track(t.start());
+    await until(() => t.polls() === 1);
+    await drain();
+    expect(t.polls()).toBe(1); // no hot loop
+
+    expect(await settle(state)).toBe("resolved");
+    expect(t.polls()).toBe(3);
+    expect(t.updates.at(-1)?.phase).toBe("completed");
+  });
+
+  it.each<Failure>([
+    429,
+    503,
+    "network",
+  ])("stays unresolved when GET %s persists", async (failure) => {
+    const t = setup(
+      () => sse(frame({ run_id: id, type: "event", data: partial })),
+      () => fail(failure),
+    );
+    expect(await settle(track(t.start()))).toBe("rejected");
+
+    expect(t.polls()).toBeGreaterThan(1);
+    expect(t.updates.at(-1)).toMatchObject({
+      phase: "polling",
+      snapshot: partial,
+    });
+    expectUnresolved(t);
+  });
+
+  it("aborts hung GETs and stays unresolved", async () => {
+    const t = setup(() => sse(), hang);
+    expect(await settle(track(t.start()))).toBe("rejected");
+
+    const gets = t.requests.filter((r) => r.url.endsWith(`/runs/${id}`));
+    expect(gets.length).toBeGreaterThan(0);
+    expect(gets.every((r) => r.signal.aborted)).toBe(true);
+    expectUnresolved(t);
+  });
+
+  it("times out a hung POST without replaying it", async () => {
+    const t = setup(() => sse(), undefined, hang);
+    expect(await settle(track(t.start()))).toBe("rejected");
+
+    expect(t.paths()).toEqual(["POST /runs"]);
+    expect(t.requests[0]?.signal.aborted).toBe(true);
+    expect(t.updates).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("polls when the stream request never responds", async () => {
+    const t = setup(hang);
+    expect(await settle(track(t.start()))).toBe("resolved");
+
+    expect(t.requests[1]?.signal.aborted).toBe(true);
+    expect(t.polls()).toBe(1);
+    expect(t.updates.at(-1)?.phase).toBe("completed");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ignores a GET response that lands after its timeout", async () => {
+    let calls = 0;
+    const t = setup(
+      () => sse(),
+      (request) =>
+        ++calls > 1
+          ? run("failed")
+          : new Promise<Response>((resolve) => {
+              // The response arrives just as the caller gives up on it.
+              request.signal.addEventListener("abort", () =>
+                resolve(run("completed")),
+              );
+            }),
+    );
+    // Retrying (ending "failed") and giving up are both acceptable.
+    expect(await settle(track(t.start()))).not.toBe("pending");
+
+    expect(t.updates.map((u) => u.phase)).not.toContain("completed");
+  });
+
+  it.each([
+    ["stream", 401],
+    ["stream", 403],
+    ["GET", 401],
+    ["GET", 403],
+  ])("stops at once on a %s %i", async (source, code) => {
+    const t = setup(
+      () => (source === "stream" ? fail(code) : sse()),
+      () => fail(code),
+    );
+    const state = track(t.start());
+    await until(() => state.outcome !== "pending"); // no timers advanced
+
+    expect(state.outcome).toBe("rejected");
+    expect(t.polls()).toBe(source === "stream" ? 0 : 1);
+    expectUnresolved(t);
+  });
+
+  it.each<Failure>([
+    401,
+    422,
+    429,
+    503,
+    "network",
+  ])("never replays a POST that fails with %s", async (failure) => {
+    const t = setup(
+      () => sse(),
+      undefined,
+      () => fail(failure),
+    );
+    expect(await settle(track(t.start()))).toBe("rejected");
+
+    expect(t.paths()).toEqual(["POST /runs"]);
+    expect(t.updates).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["POST", 1],
+    ["stream", 2],
+    ["GET", 3],
+  ])("aborts a hung %s at once", async (hung, count) => {
+    const t = setup(
+      hung === "stream" ? hang : () => sse(),
+      hung === "GET" ? hang : undefined,
+      hung === "POST" ? hang : undefined,
+    );
+    const state = track(t.start());
+    await until(() => t.requests.length === count);
+    const updates = t.updates.length;
+    t.abort.abort();
+    await until(() => state.outcome !== "pending"); // no timers advanced
+
+    expect(state.outcome).toBe("resolved");
+    expect(t.requests).toHaveLength(count);
+    expect(t.requests.at(-1)?.signal.aborted).toBe(true);
+    expect(t.updates).toHaveLength(updates);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts at once while waiting to retry", async () => {
+    const t = setup(
+      () => sse(),
+      () => fail(503),
+    );
+    const state = track(t.start());
+    await until(() => t.polls() === 1 && vi.getTimerCount() > 0);
+    await drain();
+    const updates = t.updates.length;
+    t.abort.abort();
+    await until(() => state.outcome !== "pending"); // no timers advanced
+
+    expect(state.outcome).toBe("resolved");
+    expect(t.polls()).toBe(1);
+    expect(t.updates).toHaveLength(updates);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("emits no phase for invalid input", async () => {
+    const t = setup(() => sse());
+    await expect(t.start(null as unknown as typeof input)).rejects.toThrow();
+
+    expect(t.requests).toEqual([]);
+    expect(t.updates).toEqual([]);
+  });
+
+  it("keeps the phase on an invalid GET response", async () => {
+    const t = setup(
+      () => sse(),
+      () => json({ unexpected: true }),
+    );
+    expect(await settle(track(t.start()))).toBe("rejected");
+
+    expect(t.updates.at(-1)?.phase).toBe("polling");
+    expectUnresolved(t);
   });
 });

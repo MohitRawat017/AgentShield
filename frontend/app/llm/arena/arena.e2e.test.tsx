@@ -281,7 +281,8 @@ describe("LLM arena page with recorded API responses", () => {
       "Response: Received",
       "Judging: Pending",
     ]);
-    expect(screen.getByText("Not detected")).toBeInTheDocument();
+    // A partial snapshot never reads as safe.
+    expect(screen.getByText("Unknown")).toBeInTheDocument();
 
     // The judge scores round 1 as a jailbreak.
     await stream.send(judged);
