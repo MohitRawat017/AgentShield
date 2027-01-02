@@ -97,14 +97,16 @@ jobs:
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          uv build --offline --wheel --out-dir "$work"
+          uv build --offline --sdist --wheel --out-dir "$work"
           uv run --no-sync --offline python - "$work" <<'PY'
           import re
           import sys
+          import tarfile
           import zipfile
           from pathlib import Path
 
           [wheel] = Path(sys.argv[1]).glob("agentshield-*.whl")
+          [sdist] = Path(sys.argv[1]).glob("agentshield-*.tar.gz")
           with zipfile.ZipFile(wheel) as archive:
               names = set(archive.namelist())
           roots = {name.split("/", 1)[0] for name in names}
@@ -122,6 +124,19 @@ jobs:
           allowed = ("agentshield/", f"{dist_info}/")
           if stray := sorted(name for name in names if not name.startswith(allowed)):
               raise SystemExit(f"Unexpected wheel entries: {stray}")
+          notices = {name: Path(name).read_bytes() for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")}
+          for line in ("Copyright (c) 2025 Sherif Kozman", "Copyright (c) 2026 Mohit Rawat"):
+              if not any(line.encode() in data for data in notices.values()):
+                  raise SystemExit(f"Neither notice file contains: {line}")
+          sdist_root = sdist.name.removesuffix(".tar.gz")
+          with zipfile.ZipFile(wheel) as zipped, tarfile.open(sdist) as tarred:
+              if missing := {f"{sdist_root}/{name}" for name in notices} - set(tarred.getnames()):
+                  raise SystemExit(f"Missing from the sdist: {sorted(missing)}")
+              for name, expected in notices.items():
+                  if zipped.read(f"{dist_info}/licenses/{name}") != expected:
+                      raise SystemExit(f"{name} in the wheel differs from the checked-in file")
+                  if tarred.extractfile(f"{sdist_root}/{name}").read() != expected:
+                      raise SystemExit(f"{name} in the sdist differs from the checked-in file")
           print(f"{wheel.name}: {len(names)} entries, required files present")
           PY
           UV_PROJECT_ENVIRONMENT="$work/wheel-env" uv sync --frozen --offline --no-dev --no-install-project --python "$UV_PYTHON"
@@ -312,6 +327,15 @@ jobs:
 
       - name: Start the stack and wait until it is healthy
         run: docker compose up -d --wait --wait-timeout 180
+
+      - name: Verify the notice files inside the running services
+        run: |
+          set -o pipefail
+          for service in api frontend; do
+            for file in LICENSE THIRD_PARTY_NOTICES.md; do
+              docker compose exec -T "$service" cat "/app/$file" | cmp - "$file"
+            done
+          done
 
       - name: Run the smoke test
         run: AGENTSHIELD_API_TOKEN="$AGENTSHIELD_API_KEYS" sh scripts/compose_smoke.sh

@@ -34,6 +34,7 @@ ENV HOSTNAME=0.0.0.0 \
 
 WORKDIR /app
 
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 

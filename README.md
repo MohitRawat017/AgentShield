@@ -73,11 +73,16 @@ OpenAI SDK. The frontend uses Next.js 16, React 19 and TypeScript.
 
 ### Install
 
+For core development, install the `dev` extra:
+
 ~~~bash
 git clone https://github.com/MohitRawat017/AgentShield.git
 cd AgentShield
 uv sync --frozen --extra dev
 ~~~
+
+To test the [framework adapters](#framework-adapters), install both extras with
+`uv sync --frozen --extra dev --extra integrations`.
 
 ### Configure
 
@@ -289,9 +294,13 @@ To generate a token, use
 - The API (port 8000) and frontend (port 3000) are published on `127.0.0.1` only.
 - Both images have health checks (`GET /health` and `GET /`). The frontend starts
   once the API is healthy.
-- The API allows `http://localhost:3000` and `http://127.0.0.1:3000`.
-- The frontend's API origin, `http://localhost:8000`, is built into the image. To
-  change it, edit the build argument in `compose.yaml` and rebuild.
+- `compose.yaml` hardcodes the API's CORS origins to `http://localhost:3000` and
+  `http://127.0.0.1:3000`. Exporting `AGENTSHIELD_CORS_ORIGINS` in your shell
+  does not change them.
+- The browser's API origin, `http://localhost:8000`, comes from the
+  `NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN` build argument. It is built into the
+  frontend image, so a change needs a rebuild (`docker compose up --build`). To override this and the CORS origins for a proxy, see
+  [Behind a reverse proxy](#behind-a-reverse-proxy).
 - LLM Arena runs fail: `compose.yaml` passes no provider settings to the API
   container. The image also has no seeded knowledge base, so arena attacks would
   get no retrieved patterns. Agent Security sessions need no provider.
@@ -324,10 +333,46 @@ Neither service handles TLS or sets HSTS. Before exposing them, put a reverse
 proxy in front that does both. See [Deployment](BACKEND.md#deployment) for how a
 proxy affects the rate limit.
 
+### Behind a reverse proxy
+
+For a proxy on the Docker host that serves `https://app.example.com` from
+`127.0.0.1:3000` and `https://api.example.com` from `127.0.0.1:8000`, save this
+as `compose.proxy.yaml`:
+
+~~~yaml
+services:
+  api:
+    environment:
+      # Replaces the local CORS origins hardcoded in compose.yaml.
+      AGENTSHIELD_CORS_ORIGINS: https://app.example.com
+      FORWARDED_ALLOW_IPS: "${TRUSTED_PROXY_IP:?set the proxy peer address}"
+  frontend:
+    build:
+      args:
+        # Built into the image, so a change needs a rebuild.
+        NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN: https://api.example.com
+~~~
+
+The proxy must overwrite `X-Forwarded-For` and `X-Forwarded-Proto`, discarding
+client values. Set `TRUSTED_PROXY_IP` to the address the API actually sees the
+proxy connect from, never `*`. On Docker Engine for Linux this is normally the
+Compose network's gateway. Verify the address because Docker Desktop and rootless Docker may
+differ, and a recreated network can get a new address. With
+`AGENTSHIELD_API_KEYS` set, run:
+
+~~~bash
+export TRUSTED_PROXY_IP="replace-with-proxy-peer-address"
+docker compose -f compose.yaml -f compose.proxy.yaml up --build
+~~~
+
+Pass both `-f` options on every later `up`. If local clients share
+the proxy's peer address, the API trusts their forwarded headers too.
+
 ## Framework adapters
 
-Install with `uv sync --frozen --extra integrations`. The LangChain callback
-observes direct tool calls, LangGraph observes node and update metadata, and
+Install with `uv sync --frozen --extra integrations` (contributors add
+`--extra dev`). The LangChain callback observes direct tool calls, LangGraph
+observes node and update metadata, and
 MCPAdapter wraps calls through a borrowed initialized SDK session. Assign
 one owner per tool invocation and avoid attaching a LangChain callback to an
 enclosing facade around MCPAdapter. See the [backend guide](BACKEND.md#framework-adapters)
@@ -335,10 +380,12 @@ for examples, supported boundaries and capture limitations.
 
 ## Development
 
-Run the offline Python test suite with:
+For the full offline Python test suite, sync both the `dev` and `integrations`
+extras:
 
 ~~~bash
-uv run --frozen --extra dev pytest -q
+uv sync --frozen --extra dev --extra integrations
+uv run --frozen --extra dev --extra integrations pytest -q
 ~~~
 
 See [Frontend tests](#frontend-tests) for the frontend checks. The
@@ -384,5 +431,10 @@ This version of the workflow has not run on hosted CI yet.
 ## License
 
 AgentShield is released under the MIT License (`Copyright (c) 2026 Mohit Rawat`).
-See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for
-third-party notices and attribution for PyRIT records and the MiniLM model.
+It builds on [The Red Council](https://github.com/sherifkozman/the-red-council),
+released under the MIT License (`Copyright (c) 2025 Sherif Kozman`).
+
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) holds the upstream MIT text and
+attribution for PyRIT records and the MiniLM model. The wheel and sdist carry it
+and [LICENSE](LICENSE), and both container images copy them to `/app/`. CI checks
+the packaged bytes and both images' notices.

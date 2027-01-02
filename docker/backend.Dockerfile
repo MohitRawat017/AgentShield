@@ -31,6 +31,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 WORKDIR /app
 
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
+
 # Arena runs write ./data/chroma_db and cache the embedding model under HOME.
 # Everything else in the image stays read-only to this user.
 RUN useradd --create-home --user-group --uid 10001 --shell /usr/sbin/nologin agentshield \

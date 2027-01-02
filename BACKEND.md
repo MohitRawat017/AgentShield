@@ -53,11 +53,16 @@ OpenAI SDK.
 
 ### Install
 
+For core development, install the `dev` extra:
+
 ~~~bash
 git clone https://github.com/MohitRawat017/AgentShield.git
 cd AgentShield
 uv sync --frozen --extra dev
 ~~~
+
+To test the [framework adapters](#framework-adapters), install both the `dev` and
+`integrations` extras.
 
 The optional extras are:
 
@@ -85,7 +90,8 @@ See [Configuration and authentication](#configuration-and-authentication) for
 API keys, CORS and the rate limit, and [.env.example](.env.example) for provider
 settings. For Vertex AI, configure Google Cloud credentials. The default install
 already includes `google-auth`. If you add the `vertex` extra, keep your other
-extras, for example `uv sync --frozen --extra dev --extra vertex`.
+extras, for example
+`uv sync --frozen --extra dev --extra vertex`.
 
 Model selection uses the role model override first, then an explicitly set
 `RC_DEFAULT_MODEL` for `gemini_default` roles, then the provider model.
@@ -125,7 +131,7 @@ download its MiniLM embedding model on first use.
 
 ### Start the API
 
-Use `agentshield api --host 127.0.0.1 --port 8501` to choose a port.
+Use `uv run agentshield api --host 127.0.0.1 --port 8501` to choose a port.
 Omitting `--port` uses port 8000. The URLs below use that default.
 
 ~~~bash
@@ -303,8 +309,9 @@ borrowed unless `own_clients=True` is set.
 
 ## Framework adapters
 
-Install the integrations extra with `uv sync --frozen --extra integrations`.
-The tested lock uses LangChain 1.4.5, langchain-core 1.6.10, LangGraph
+Install the integrations extra with `uv sync --frozen --extra integrations`
+(contributors add `--extra dev`). The tested lock uses LangChain 1.4.5,
+langchain-core 1.6.10, LangGraph
 1.2.15 and MCP 2.3.0. LangGraph and langchain-core are runtime dependencies.
 The integrations package stays lightweight. Import adapters explicitly.
 
@@ -425,12 +432,17 @@ The API does not handle TLS or set HSTS. Before exposing it, put a reverse proxy
 in front that does both. The rate limit counts by the client address the API
 sees. Behind a proxy, Uvicorn takes that address from `X-Forwarded-For` only when
 the proxy connects from loopback. For a proxy at another address, set
-`FORWARDED_ALLOW_IPS` to it, or all clients share one limit. By default, any
-client that connects from loopback can set `X-Forwarded-For`, so the limit does
-not hold against local processes.
+`FORWARDED_ALLOW_IPS` to it, or all clients share one limit. Trust only your
+proxy's address, never `*`, which lets any client choose the address the limit
+counts. The proxy must overwrite `X-Forwarded-For` and `X-Forwarded-Proto`,
+discarding client values. By default, any client that connects from loopback can
+set `X-Forwarded-For`, so the limit does not hold against local processes.
 
 The [README](README.md#deployment-with-docker-compose) describes the Docker
-Compose setup and the images. Docker image builds have not been verified yet.
+Compose setup and the images. `compose.yaml` hardcodes local CORS origins. The
+[reverse proxy override](README.md#behind-a-reverse-proxy) replaces them, sets
+the browser's API origin (a build argument, so it needs a rebuild) and trusts the
+proxy's address. Docker image builds have not been verified yet.
 
 ## Limitations
 
@@ -451,10 +463,11 @@ Compose setup and the images. Docker image builds have not been verified yet.
 
 ## Development
 
-Run the offline test suite with:
+For the full offline test suite, sync both the `dev` and `integrations` extras:
 
 ~~~bash
-uv run --frozen --extra dev pytest -q
+uv sync --frozen --extra dev --extra integrations
+uv run --frozen --extra dev --extra integrations pytest -q
 ~~~
 
 The [CI workflow](.github/workflows/ci.yml) runs the Python checks on 3.11 and
@@ -469,6 +482,10 @@ CI yet. See [Frontend tests](README.md#frontend-tests) for the frontend checks.
 
 ## License
 
-AgentShield is released under the MIT License. See [LICENSE](LICENSE) and
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices and
-attribution.
+AgentShield is released under the MIT License (`Copyright (c) 2026 Mohit Rawat`).
+It builds on [The Red Council](https://github.com/sherifkozman/the-red-council),
+released under the MIT License (`Copyright (c) 2025 Sherif Kozman`).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) holds the upstream MIT text and
+third-party attribution. The wheel and sdist carry it and [LICENSE](LICENSE), and
+both container images copy them to `/app/`. CI checks the packaged bytes and both
+images' notices.
