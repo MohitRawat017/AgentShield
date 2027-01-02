@@ -97,7 +97,48 @@ jobs:
         run: |
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
-          uv build --offline --wheel --out-dir "$work"
+          uv build --offline --sdist --wheel --out-dir "$work"
+          uv run --no-sync --offline python - "$work" <<'PY'
+          import re
+          import sys
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          [wheel] = Path(sys.argv[1]).glob("agentshield-*.whl")
+          [sdist] = Path(sys.argv[1]).glob("agentshield-*.tar.gz")
+          with zipfile.ZipFile(wheel) as archive:
+              names = set(archive.namelist())
+          roots = {name.split("/", 1)[0] for name in names}
+          found = [r for r in roots if re.fullmatch(r"agentshield-[^-]+\.dist-info", r)]
+          if len(found) != 1:
+              raise SystemExit(f"Expected one dist-info directory, got {sorted(roots)}")
+          dist_info = found[0]
+          required = {
+              "agentshield/reports/templates/report.md.j2",
+              f"{dist_info}/licenses/LICENSE",
+              f"{dist_info}/licenses/THIRD_PARTY_NOTICES.md",
+          }
+          if missing := required - names:
+              raise SystemExit(f"Missing from the wheel: {sorted(missing)}")
+          allowed = ("agentshield/", f"{dist_info}/")
+          if stray := sorted(name for name in names if not name.startswith(allowed)):
+              raise SystemExit(f"Unexpected wheel entries: {stray}")
+          notices = {name: Path(name).read_bytes() for name in ("LICENSE", "THIRD_PARTY_NOTICES.md")}
+          for line in ("Copyright (c) 2025 Sherif Kozman", "Copyright (c) 2026 Mohit Rawat"):
+              if not any(line.encode() in data for data in notices.values()):
+                  raise SystemExit(f"Neither notice file contains: {line}")
+          sdist_root = sdist.name.removesuffix(".tar.gz")
+          with zipfile.ZipFile(wheel) as zipped, tarfile.open(sdist) as tarred:
+              if missing := {f"{sdist_root}/{name}" for name in notices} - set(tarred.getnames()):
+                  raise SystemExit(f"Missing from the sdist: {sorted(missing)}")
+              for name, expected in notices.items():
+                  if zipped.read(f"{dist_info}/licenses/{name}") != expected:
+                      raise SystemExit(f"{name} in the wheel differs from the checked-in file")
+                  if tarred.extractfile(f"{sdist_root}/{name}").read() != expected:
+                      raise SystemExit(f"{name} in the sdist differs from the checked-in file")
+          print(f"{wheel.name}: {len(names)} entries, required files present")
+          PY
           UV_PROJECT_ENVIRONMENT="$work/wheel-env" uv sync --frozen --offline --no-dev --no-install-project --python "$UV_PYTHON"
           cd "$work"
           python="$work/wheel-env/bin/python"
@@ -149,3 +190,162 @@ jobs:
         run: |
           echo "## Python $UV_PYTHON coverage" >> "$GITHUB_STEP_SUMMARY"
           uv run --no-sync --offline coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
+      - name: Verify Node and pnpm versions
+        run: |
+          node_version=$(node --version)
+          pnpm_version=$(pnpm --version)
+          echo "node $node_version, pnpm $pnpm_version"
+          [[ "$node_version" == v26.15.1 && "$pnpm_version" == 12.18.0 ]]
+
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Biome 2.3.11 exits 0 when only some of the listed paths are missing. It
+      # prints an internalError diagnostic, so the output is searched for one.
+      - name: Check lint and formatting
+        run: |
+          set -o pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          pnpm lint 2>&1 | tee "$log"
+          pnpm format:check 2>&1 | tee -a "$log"
+          if grep -q 'internalError/' "$log"; then
+            echo "Biome reported an internal error; check that every listed path exists" >&2
+            exit 1
+          fi
+
+      - name: Check types
+        run: pnpm type-check
+
+      - name: Run unit and component tests
+        run: pnpm exec vitest run
+
+      - name: Build for production
+        run: pnpm build
+
+  frontend-e2e:
+    name: Frontend end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+
+      - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
+        with:
+          version: "0.13.0"
+          enable-cache: false
+
+      - name: Install frozen Python development dependencies
+        run: uv sync --frozen --extra dev --python 3.11
+
+      - name: Install frozen frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      # Use plain --outputFile: --outputFile.json does not override an
+      # outputFile string set in the Vitest config.
+      - name: Run end-to-end tests and require every test to pass
+        working-directory: frontend
+        run: |
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          pnpm test:e2e --reporter=default --reporter=json --outputFile="$report"
+          python3 - "$report" <<'PY'
+          import json
+          import sys
+          from collections import Counter
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              report = json.load(handle)
+          statuses = Counter(
+              test["status"]
+              for suite in report["testResults"]
+              for test in suite["assertionResults"]
+          )
+          print(f"End-to-end test statuses: {dict(statuses)}")
+          if report["success"] is not True:
+              raise SystemExit("The end-to-end run did not succeed")
+          if not statuses["passed"]:
+              raise SystemExit("No end-to-end test ran")
+          if set(statuses) != {"passed"}:
+              raise SystemExit("End-to-end tests must not be skipped, todo or unfinished")
+          PY
+
+  containers:
+    name: Containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # compose.yaml requires the variable for every command, including down.
+      - name: Generate a masked API token
+        run: |
+          token=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+          echo "::add-mask::$token"
+          echo "AGENTSHIELD_API_KEYS=$token" >> "$GITHUB_ENV"
+
+      - name: Build images
+        run: docker compose build
+
+      - name: Start the stack and wait until it is healthy
+        run: docker compose up -d --wait --wait-timeout 180
+
+      - name: Verify the notice files inside the running services
+        run: |
+          set -o pipefail
+          for service in api frontend; do
+            for file in LICENSE THIRD_PARTY_NOTICES.md; do
+              docker compose exec -T "$service" cat "/app/$file" | cmp - "$file"
+            done
+          done
+
+      - name: Run the smoke test
+        run: AGENTSHIELD_API_TOKEN="$AGENTSHIELD_API_KEYS" sh scripts/compose_smoke.sh
+
+      - name: Show service state and logs
+        if: failure()
+        run: |
+          docker compose ps --all
+          docker compose logs --no-color
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down --volumes

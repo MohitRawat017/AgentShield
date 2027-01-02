@@ -1,0 +1,30 @@
+# Local development stack. Both ports are published on loopback only.
+# Open http://localhost:3000: the API's CORS policy names that origin.
+#
+# Every `docker compose` command needs AGENTSHIELD_API_KEYS to be set, including
+# `down`. No model provider credentials are passed in.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      AGENTSHIELD_API_KEYS: "${AGENTSHIELD_API_KEYS:?Set AGENTSHIELD_API_KEYS to one or more comma-separated API tokens}"
+      # The app may be opened by either loopback name.
+      AGENTSHIELD_CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+      args:
+        # The URL the browser uses to reach the API.
+        NEXT_PUBLIC_AGENTSHIELD_API_ORIGIN: http://localhost:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy

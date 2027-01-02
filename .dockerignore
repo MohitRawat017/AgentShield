@@ -1,0 +1,80 @@
+# Keeps secrets and local-only files out of the build context.
+# A pattern without **/ matches only at the repository root. Keep the local-only
+# directories anchored: src/agentshield/reports is part of the package.
+
+**/.git
+
+# Virtual environments, dependencies, caches and build output
+**/.venv
+**/venv
+env
+ENV
+**/node_modules
+**/.pnpm-store
+**/__pycache__
+**/*.py[cod]
+**/.mypy_cache
+**/.pytest_cache
+**/.ruff_cache
+**/.tox
+**/.nox
+**/.hypothesis
+**/.coverage
+**/.coverage.*
+**/htmlcov
+**/.next
+**/.turbo
+**/*.tsbuildinfo
+frontend/coverage
+**/dist
+
+# Runtime data and logs
+data
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.log
+
+# Environment files, keys, certificates and credentials
+**/.env*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p8
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.cer
+**/*.der
+**/*.jks
+**/*.keystore
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/credentials.json
+**/*service-account*.json
+**/secrets
+
+# Local-only files
+**/AGENTS.md
+docs
+plan
+plans
+reports
+reviews
+ignore
+handover.md
+updates.md
+opencode.jsonc
+**/.agents
+**/.aws
+**/.codex
+**/.freebuff
+**/.kiro
+
+# Editor and assistant folders
+**/.aider*
+**/.claude
+**/.cursor
+**/.idea
+**/.vscode
